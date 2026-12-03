@@ -53,7 +53,7 @@ SEARCH_LOGS = ToolSpec(
 
 
 class AggregateArgs(BaseModel):
-    kind: Annotated[Literal["count", "histogram", "top", "errors"], Field(description="What to compute")]
+    kind: Annotated[Literal["count", "histogram", "top", "errors", "extract"], Field(description="What to compute")]
     query: Annotated[
         str | None, Field(description="Lucene query, '*' by default; for 'errors' ANDed with the error query")
     ] = None
@@ -63,10 +63,26 @@ class AggregateArgs(BaseModel):
     streams: Streams = None
     group_by: Annotated[
         str | None,
-        Field(description="top: the field (required); errors: 'exception' (default), 'logger', 'source' or a field"),
+        Field(
+            description="top: the field (required); errors: 'exception' (default), 'logger', 'source' or a field; "
+            "extract: a capture or a field"
+        ),
+    ] = None
+    patterns: Annotated[
+        list[str] | None,
+        Field(
+            description="extract (required): text as it is in the message with <name> where a value is, e.g. "
+            "'took=<ms>ms' or '\"elapsed\":<ms>'; <_> skips. Not regex. Several match in any order"
+        ),
+    ] = None
+    sort: Annotated[
+        Literal["count", "p50", "p95", "max", "sum"] | None,
+        Field(description="extract: order of the groups, by count (default) or by the first captured number"),
     ] = None
     interval: Annotated[str | None, Field(description="histogram: bucket size such as '5m'; automatic")] = None
-    limit: Annotated[int | None, Field(description="top/errors: number of groups (default 10)", ge=1, le=100)] = None
+    limit: Annotated[
+        int | None, Field(description="top/errors/extract: number of groups (default 10)", ge=1, le=100)
+    ] = None
     samples: Annotated[bool | None, Field(description="errors: one sample message per group (default true)")] = None
     instance: Instance = None
 
@@ -78,11 +94,20 @@ AGGREGATE = ToolSpec(
     "'histogram': counts over time with the peak, first/last non-empty bucket and the 'onset' of a spike, to "
     "find when a problem started. 'top': top values of the group_by field with counts and percentages. "
     "'errors': errors (configured error query) grouped by exception, logger, source or any field, with first/"
-    "last seen and a sample message per group.",
+    "last seen and a sample message per group. 'extract': values that are in the message text and not in a field, "
+    "read out of the matching lines (the newest 10,000 at most; 'note' says when there are more): p50/p95/p99 of "
+    "numbers, top words, per group with group_by. Use it instead of paging search_logs.",
     AggregateArgs,
     switched(
         "kind",
-        {"count": "count_logs", "histogram": "log_histogram", "top": "top_values", "errors": "error_summary"},
+        {
+            "count": "count_logs",
+            "histogram": "log_histogram",
+            "top": "top_values",
+            "errors": "error_summary",
+            "extract": "extract_values",
+        },
+        extract={"required": {"patterns": "kind='extract' needs patterns, such as ['took=<ms>ms']"}},
         top={
             "rename": {"group_by": "field"},
             "required": {"group_by": "kind='top' needs group_by, the field to count values of"},

@@ -16,6 +16,7 @@ from graylog_mcp import trace as tracing
 from graylog_mcp.backends.base import COUNT
 from graylog_mcp.client import READ_ONLY_POSTS, QueryError
 from graylog_mcp.config import parse_config
+from graylog_mcp.extract import extract_values
 from graylog_mcp.focus import name_query
 from graylog_mcp.timerange import resolve_range
 from graylog_mcp.tools import App
@@ -264,6 +265,18 @@ async def test_log_explorer(app):
     assert one["total"] == 6 and one["duration_ms"] == 1000 and one["messages"][0]["offset_ms"] == 0
     page = await explorer.messages(app, range="40d", limit=3, offset=3)
     assert page["total"] >= 6096 and len(page["messages"]) == 3
+
+
+async def test_values_in_the_text(app, recorder):
+    out = await extract_values(
+        app, ["GET <path> <code> in <ms>ms"], query="service:gateway AND message:GET", range="1d", group_by="source"
+    )
+    print("extract:", out)
+    assert out["matched"] == out["read"] == 120, out
+    assert out["values"]["ms"]["min"] == 10 and out["values"]["ms"]["max"] == 16
+    assert {g["value"] for g in out["groups"]} == {"web-1", "web-2"}
+    assert_clean(out)
+    assert_read_only(recorder)
 
 
 async def test_selected_fields_and_many_bare_words(app, recorder):

@@ -105,6 +105,9 @@ Suggested investigation flow:
 5. Follow one request across services: trace_request with a trace/correlation/request id, or with an order or
    transaction number.
 6. See what happened around one message: get_message with its 'ref' and context_seconds.
+7. Measure what is only in the text (a duration, a path, a code): aggregate kind='extract' with patterns such as
+   'took=<ms>ms', group_by a capture. Read one line with search_logs first to copy the text around the value; never
+   page through search_logs to collect values.
 Counts from aggregate are exact (computed by Graylog); 'count' inside search_logs groups only covers the
 returned page.
 Results are size-capped: when 'truncated' is true, narrow the query or page with next_offset.

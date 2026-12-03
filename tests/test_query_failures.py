@@ -163,3 +163,11 @@ async def test_selected_fields_are_the_only_ones_asked_of_universal_search(make_
     asked = [r for r in fake.requests if "search/universal" in str(r.url)]
     assert asked[0].url.params["fields"] == "message,timestamp"
     assert out["messages"][0]["ref"].startswith("graylog_3/") and out["messages"][0]["ts"]
+
+
+async def test_deep_paging_points_at_extract(make_app):
+    app, _ = make_app()
+    first = await tools.search_logs(app, range="2h", limit=5)
+    assert "extract" not in first.get("hint", "")
+    later = await tools.search_logs(app, range="2h", limit=5, offset=100)
+    assert "kind='extract'" in later["hint"]

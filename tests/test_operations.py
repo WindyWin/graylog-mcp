@@ -16,17 +16,18 @@ from tests.conftest import make_config
 
 PRESET = {
     "scan", "root_cause", "detect_changes", "service_map", "search_logs", "count_logs", "error_summary",
-    "log_histogram", "top_values", "trace_request", "compare_periods",
+    "log_histogram", "top_values", "trace_request", "compare_periods", "extract_values",
 }  # fmt: skip
 
 
 def test_the_table_offers_what_presets_admin_and_usage_offered():
-    assert len(OPERATIONS) == 21
+    assert len(OPERATIONS) == 22
     assert all(op.name == name == op.fn.__name__ for name, op in OPERATIONS.items())
     assert preset_names() == PRESET
     assert set(playground()) == PRESET | {"context_around", "get_message", "list_streams", "list_fields", "ask"}
     assert search_names() == {
         "search_logs", "count_logs", "log_histogram", "trace_request", "top_values", "context_around",
+        "extract_values",
     }  # fmt: skip
     assert QUICK_RUN == ("root_cause", "scan", "error_summary", "search_logs", "log_histogram", "trace_request")
     assert set(QUICK_RUN) <= set(playground())
@@ -41,8 +42,8 @@ def test_template_arguments_are_ones_the_operation_takes():
 
 @pytest.mark.parametrize("tool", ["list_fields", "ask", "run_preset", "aggregate"])
 def test_a_preset_cannot_name_what_the_table_does_not_offer_to_presets(tool):
-    names = "compare_periods, count_logs, detect_changes, error_summary, log_histogram, root_cause, scan, "
-    names += "search_logs, service_map, top_values, trace_request"
+    names = "compare_periods, count_logs, detect_changes, error_summary, extract_values, log_histogram, "
+    names += "root_cause, scan, search_logs, service_map, top_values, trace_request"
     with pytest.raises(ConfigError, match=re.escape(f"presets.p.tool: expected one of {names}")):
         make_config(presets={"p": {"tool": tool}})
 
