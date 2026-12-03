@@ -7,6 +7,10 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- `aggregate` with `kind="extract"` (the operation `extract_values`) reads numbers and words out of the log text:
+  `patterns` such as `took=<ms>ms` (plain text, not regex), p50/p95/p99 of numbers, top words, per `group_by` group,
+  with the ids in paths replaced. One call reads up to `[limits] max_extract_lines` (10,000) lines, each redacted
+  before a value is read from it, and says when more matched. `search_logs` points at it when paged deep.
 - The admin page turns ChatGPT web on and off: Connect, *ChatGPT web* takes the tunnel's address, its port and
   the environments ChatGPT may read, writes `[http.oauth]` and `remote_access` into your config and restarts the
   server. The card says whether the channel actually answers on its port.

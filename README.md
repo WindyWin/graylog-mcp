@@ -129,6 +129,14 @@ take a `kind`, `view` or `what`; an argument that does not apply to the one chos
   - `kind="top"` — top N values of the `group_by` field with exact counts.
   - `kind="errors"` — groups errors by exception, logger, source or any field: exact count, first and
     last seen, one sample message per group.
+  - `kind="extract"` — values that are in the message text and not in a field. `patterns` are the text as it is in
+    the log with `<name>` where a value is: `"elapsed":<ms>`, `took=<ms>ms`, `GET <path> <status> in`.
+    `<_>` skips a part, `\<` is a plain `<`, and several patterns match in any order. A pattern is not a regex: it is
+    matched in linear time. Numbers get count, min, avg, p50, p95, p99, max and sum (durations in different units
+    become ms), words their most frequent values, and `group_by` (a capture or a field) both per group, ordered by
+    `sort`. In a path the query string is dropped and ids become `{id}`.
+    It reads the newest `[limits] max_extract_lines` lines (10,000, also the most Graylog can page to); when more
+    match, `note` says the numbers are of those lines. Each line is redacted whole before a value is read from it.
 - `trace_request` — follows a correlation/request/trace id through the configured `trace_fields` on all
   streams (falls back to full text); returns a cross-service timeline, per-service steps with durations
   and the first error.
@@ -154,7 +162,7 @@ take a `kind`, `view` or `what`; an argument that does not apply to the one chos
   the model writes queries with real names), `"presets"` or `"scan_rules"` (query, condition, severity, tags).
 - `run_preset` — runs a named query you define in the config. A preset's `tool` keeps the names of the
   underlying operations: `scan`, `root_cause`, `detect_changes`, `service_map`, `search_logs`, `count_logs`,
-  `error_summary`, `log_histogram`, `top_values`, `trace_request` or `compare_periods`.
+  `error_summary`, `log_histogram`, `top_values`, `extract_values`, `trace_request` or `compare_periods`.
 
 The server also sends the model instructions about Lucene syntax and a suggested investigation flow.
 

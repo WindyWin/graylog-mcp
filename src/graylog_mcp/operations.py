@@ -14,6 +14,7 @@ from typing import Any
 from graylog_mcp import rca, scan, tools, trace
 from graylog_mcp.ask.pipeline import ask
 from graylog_mcp.config import ConfigError
+from graylog_mcp.extract import extract_values
 from graylog_mcp.tools import App, ToolInputError
 
 
@@ -80,6 +81,13 @@ OPERATIONS: dict[str, Operation] = {
         ),
         _op(tools.top_values, preset=True, playground=True, search=True, template={"field": "source", "range": "1h"}),
         _op(tools.error_summary, preset=True, playground=True, template={"range": "1h", "group_by": "exception"}),
+        _op(
+            extract_values,
+            preset=True,
+            playground=True,
+            search=True,
+            template={"patterns": ["took=<ms>ms"], "query": "took", "range": "1h"},
+        ),
         _op(tools.get_message, playground=True, template={"ref": "index/id"}),
         _op(tools.context_around, playground=True, search=True, template={"ref": "index/id", "seconds": 30}),
         _op(trace.trace_request, preset=True, playground=True, search=True, template={"trace_id": "", "range": "24h"}),

@@ -88,6 +88,9 @@ API_CHOICES = {
 }
 
 
+MAX_RESULT_WINDOW = 10_000  # Elasticsearch and OpenSearch refuse offset + limit above this
+
+
 @dataclass(frozen=True)
 class Limits:
     default_limit: int = 50
@@ -103,6 +106,7 @@ class Limits:
     sample_concurrency: int = 4
     scan_concurrency: int = 8
     max_requests: int = 20  # Graylog requests of one trace_request or ask call before optional work is dropped
+    max_extract_lines: int = MAX_RESULT_WINDOW  # log lines one aggregate kind='extract' call reads
 
 
 @dataclass(frozen=True)
@@ -953,6 +957,8 @@ def _parse_limits(data: Any) -> Limits:
     for name in ("max_output_chars", "search_output_chars", "message_output_chars", "context_output_chars"):
         if getattr(limits, name) < 2000:
             raise ConfigError(f"limits.{name}: must be at least 2000")
+    if limits.max_extract_lines > MAX_RESULT_WINDOW:
+        raise ConfigError(f"limits.max_extract_lines: must be at most {MAX_RESULT_WINDOW}, all Graylog can page to")
     return limits
 
 

@@ -38,6 +38,7 @@ from graylog_mcp.timerange import (
 
 log = logging.getLogger(__name__)
 SAMPLE_CHARS = 1500
+PAGING_HINT_AT = 100  # messages skipped before a search points at aggregate kind='extract'
 _EXCEPTION_HINT = re.compile(r"\b(ERROR|FATAL|CRITICAL|SEVERE|PANIC|Exception|Traceback|panic:)\b")
 _LUCENE_FIELD_SPECIAL = re.compile(r'([+\-=&|><!(){}\[\]^"~*?:\\/ ])')
 
@@ -405,6 +406,11 @@ async def search_logs(
         next_offset = offset + len(page.messages)
     else:
         next_offset = None
+    if offset >= PAGING_HINT_AT:
+        out["hint"] = (
+            "paging to collect values? aggregate kind='extract' reads numbers and words out of up to "
+            f"{app.config.limits.max_extract_lines} lines in one call"
+        )
     out["returned"] = consumed
     out["messages"] = fitted
     out["truncated"] = budget.truncated
