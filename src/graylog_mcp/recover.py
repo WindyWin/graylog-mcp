@@ -28,6 +28,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import difflib
+import fnmatch
 import json
 import os
 import re
@@ -38,8 +39,10 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
+from graylog_mcp.backends import TEXT_FIELDS
 from graylog_mcp.backends.base import COUNT, MessageQuery
 from graylog_mcp.client import GraylogError
+from graylog_mcp.config import DEFAULT_GROUP_FIELDS, GROUP_FIELD_NAMES
 from graylog_mcp.shaping import is_internal
 from graylog_mcp.timerange import TimeRange, format_ts
 
@@ -325,7 +328,11 @@ def name_words(name: str) -> list[str]:
 
 def configured_names(gl: Any, info: dict[str, str | None]) -> dict[str, str]:
     """The instance's own names for generic fields: group_fields (exception, logger), its service and trace field."""
-    out = {k: v for k, v in gl.cfg.group_fields.items() if v in info}
+    out = {}
+    for name, configured in gl.cfg.group_fields.items():
+        others = GROUP_FIELD_NAMES.get(name, ()) if configured == DEFAULT_GROUP_FIELDS.get(name) else ()
+        if found := next((f for f in (configured, *others) if f in info), None):
+            out[name] = found
     service = next((f for f in gl.cfg.service_fields if f in info and f != "source"), None)
     trace = next((f for f in gl.cfg.trace_fields if f in info), None)
     if service:
@@ -556,6 +563,7 @@ def _escape(name: str) -> str:
 
 MAX_CLAUSES = 6
 MAX_VALUE_LOOKUPS = 2
+WILDCARD_VALUES = 300  # values of a field compared with a leading wildcard
 _SIMPLE_VALUE = re.compile(r'^"(?:[^"\\]|\\.)*"$|^[^\s*?\[\]{}()<>"~]+$')
 
 
@@ -633,6 +641,32 @@ def close_values(value: str, values: list[str]) -> list[str]:
     contains = [v for v in values if v and (low in v.lower() or v.lower() in low)]
     close = difflib.get_close_matches(value, values, 3, 0.6)
     return list(dict.fromkeys(same + contains + close))[:5]
+
+
+async def leading_wildcards(gl: Any, query: str, tr: TimeRange, streams: tuple[str, ...], redact: Any) -> str:
+    """What to write instead of the query's leading wildcards: the values its fields really have that match."""
+    info = await field_info(gl)
+    advice = []
+    for t in [t for t in terms(query) if t.value[:1] in ("*", "?")][:MAX_VALUE_LOOKUPS]:
+        shown = f"{t.field}:{t.value}"
+        if t.field in TEXT_FIELDS or (info and t.field not in info):
+            advice.append(f"{shown}: search the whole word or phrase instead")
+            continue
+        try:
+            agg = await asyncio.wait_for(gl.aggregate("*", tr, streams, [t.field], WILDCARD_VALUES, [COUNT]),
+                                         COUNT_TIMEOUT)  # fmt: skip
+        except (TimeoutError, GraylogError):
+            continue
+        wanted = t.value.lower().replace("[", "[[]")  # a character class to fnmatch, a plain bracket to Lucene
+        values = [r.keys[0] for r in agg.split_missing()[0]]
+        matching = [v for v in values if fnmatch.fnmatchcase(str(v).lower(), wanted)]
+        if matching:
+            listed = " OR ".join(json.dumps(str(redact(t.field, v)), ensure_ascii=False) for v in matching[:10])
+            more = f" (+{len(matching) - 10} more)" if len(matching) > 10 else ""
+            advice.append(f"{shown} is {t.field}:({listed}){more} in this range")
+        else:
+            advice.append(f"{shown}: no value of {t.field} in this range matches ({len(values)} seen)")
+    return ". ".join(advice)
 
 
 async def diagnose(gl: Any, effective: str, tr: TimeRange, streams: tuple[str, ...], redact: Any) -> dict[str, Any]:

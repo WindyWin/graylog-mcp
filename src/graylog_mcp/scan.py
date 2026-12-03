@@ -39,7 +39,6 @@ from graylog_mcp.timerange import TimeRange, format_ts, parse_duration
 from graylog_mcp.tools import (
     App,
     ToolInputError,
-    _group_field,
     _range,
     _sample,
     and_queries,
@@ -273,7 +272,7 @@ async def _run_rule(
 ) -> dict[str, Any]:
     if names is not None and rule.requires and not any(f in names for f in rule.requires):
         return {"rule": rule.name, "skipped": f"none of the fields {', '.join(rule.requires)} exist in these logs"}
-    field = _group_field(gl, rule.group_by) if rule.group_by else None
+    field = await gl.group_field(rule.group_by) if rule.group_by else None
     if names is not None and rule.new_groups and field not in names:
         return {"rule": rule.name, "skipped": f"group field {field!r} does not exist in these logs"}
     focused, stream_ids, focus = await apply_focus(app, gl, and_queries(rule.query, query), streams, about=field)

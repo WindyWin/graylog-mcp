@@ -84,6 +84,9 @@ def _term_pred(term: str):
     if field is None:
         word = _unescape(value).lower()
         return lambda msg: word in str(msg.get("message", "")).lower()
+    if len(value) > 2 and value[0] == value[-1] == "/":  # a Lucene regex matches the whole value
+        pattern = re.compile(value[1:-1])
+        return lambda msg: msg.get(field) is not None and pattern.fullmatch(str(msg[field])) is not None
     if value.endswith("*"):
         prefix = _unescape(value[:-1]).lower()
         return lambda msg: str(msg.get(field, "")).lower().startswith(prefix)
@@ -123,11 +126,25 @@ def _expand_field_groups(q: str) -> str:
     return _FIELD_GROUP.sub(expand, q)
 
 
+_BARE = re.compile(r'(?<![\w\\:.])(?:"(?:[^"\\]|\\.)*"|[A-Za-z0-9_][\w.-]*)(?![\w.-]*:)')
+
+
+def bare_words(q: str) -> int:
+    """Words and phrases without a field: Graylog 5.0 expands each over every text field of the index."""
+    if q.startswith("message:("):
+        return 0
+    without_fields = re.sub(r'[\w.]+:(?:"(?:[^"\\]|\\.)*"|\[[^\]]*\]|\S+)', " ", q)
+    return sum(1 for w in _BARE.findall(without_fields) if w not in ("AND", "OR", "NOT"))
+
+
 def compile_query(q: str):
+    # bare words already search only the message here, so limiting a whole query to it changes nothing
+    q = (q or "*")[len("message:") :] if (q or "").startswith("message:(") else q
     q = _expand_field_groups(q or "*")
     toks = _tokens(q) or [("term", "*")]
     # Graylog matches everything only for a whole query of "*"; "(*)" or "* AND x" is a leading wildcard
-    if q.strip() != "*" and any(kind == "term" and val[0] in "*?" for kind, val in toks):
+    leading = re.compile(r'[*?]|[^\s():"]+:[*?].')
+    if q.strip() != "*" and any(kind == "term" and leading.match(val) for kind, val in toks):
         raise LuceneError("'*' or '?' not allowed as first character in WildcardQuery")
     pos = 0
 
@@ -397,6 +414,10 @@ TEXT_FIELD_ERROR = (
     "that require per-document field data like aggregations and sorting, so these operations are disabled by "
     "default. Please use a keyword field instead.]"
 )
+TOO_MANY_CLAUSES = (
+    "Unable to perform search query: \n\nOpenSearch exception [type=too_many_nested_clauses, reason=Query contains "
+    "too many nested clauses; maxClauseCount is set to 1024]"
+)
 
 
 class FakeGraylog:
@@ -408,6 +429,7 @@ class FakeGraylog:
         self.requests: list[httpx.Request] = []
         self.system_forbidden = False
         self.forbidden: set[str] = set()  # API paths the user's role may not call (403)
+        self.max_bare_words: int | None = None  # more than this in a query is too_many_nested_clauses
 
     @property
     def transport(self) -> httpx.MockTransport:
@@ -556,6 +578,8 @@ class FakeGraylog:
     def universal(self, qs: dict[str, str]) -> httpx.Response:
         query = qs.get("query", "*")
         streams = None
+        if self._too_many_clauses(query):  # universal search hides the reason, views does not
+            return self.json(500, {"type": "ApiError", "message": "Missing search type result!"})
         if qs.get("filter", "").startswith("streams:"):
             streams = [qs["filter"].split(":", 1)[1]]
         try:
@@ -575,6 +599,7 @@ class FakeGraylog:
         hits = self._sort(hits, field, order)
         offset, limit = int(qs.get("offset", 0)), int(qs.get("limit", 150))
         page = hits[offset : offset + limit]
+        wanted = {"_id", "timestamp", *qs["fields"].split(",")} if qs.get("fields") else None
         return self.json(
             200,
             {
@@ -582,7 +607,12 @@ class FakeGraylog:
                 "built_query": "{}",
                 "used_indices": [],
                 "messages": [
-                    {"highlight_ranges": {}, "message": dict(m), "index": self._index(m), "decoration_stats": None}
+                    {
+                        "highlight_ranges": {},
+                        "message": {k: v for k, v in m.items() if wanted is None or k in wanted},
+                        "index": self._index(m),
+                        "decoration_stats": None,
+                    }
                     for m in page
                 ],
                 "fields": [],
@@ -593,6 +623,9 @@ class FakeGraylog:
             },
         )
 
+    def _too_many_clauses(self, query: str) -> bool:
+        return self.max_bare_words is not None and bare_words(query) > self.max_bare_words
+
     # ---------------------------------------------------------------- views
 
     def views(self, body: dict) -> httpx.Response:
@@ -602,6 +635,10 @@ class FakeGraylog:
             frm, to = _parse_ts(tr["from"]), _parse_ts(tr["to"])
             streams = [f["id"] for f in (q.get("filter") or {}).get("filters", [])] or None
             qs = q["query"]["query_string"]
+            if self._too_many_clauses(qs):
+                results[q["id"]] = {"query": q, "search_types": {}, "state": "FAILED", "errors": [
+                    {"description": TOO_MANY_CLAUSES, "type": "search_type", "query_id": q["id"]}]}  # fmt: skip
+                continue
             try:
                 hits = self.select(qs, frm, to, streams)
             except LuceneError as exc:
@@ -798,6 +835,8 @@ class FakeGraylog:
         tr = body["timerange"]
         hits = self.select(body.get("query", "*"), _parse_ts(tr["from"]), _parse_ts(tr["to"]), body.get("streams"))
         groups = body["group_by"]
+        if self._too_many_clauses(body.get("query", "*")):
+            return self.json(400, {"type": "ApiError", "message": TOO_MANY_CLAUSES})
         if any(g["field"] in TEXT_FIELDS for g in groups):
             return self.json(400, {"type": "ApiError", "message": TEXT_FIELD_ERROR})
         buckets: dict[tuple, list[dict]] = {}

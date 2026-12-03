@@ -23,7 +23,8 @@ import difflib
 import logging
 import re
 import time
-from typing import Any
+from collections.abc import Awaitable, Callable
+from typing import Any, TypeVar
 
 import httpx
 
@@ -47,12 +48,15 @@ from graylog_mcp.client import (
     PermissionDenied,
     QueryError,
     UnsupportedVersion,
+    narrowed_queries,
 )
-from graylog_mcp.config import InstanceConfig
+from graylog_mcp.config import DEFAULT_GROUP_FIELDS, GROUP_FIELD_NAMES, InstanceConfig
+from graylog_mcp.focus import wants_everything
 from graylog_mcp.shaping import normalize_template
 from graylog_mcp.timerange import TimeRange
 
 log = logging.getLogger(__name__)
+T = TypeVar("T")
 
 MIN_VERSION = (4, 0, 0)
 STREAM_CACHE_SECONDS = 300
@@ -78,6 +82,18 @@ def _query_failure(exc: GraylogError) -> bool:
 def _looks_like_syntax(exc: GraylogError) -> bool:
     text = str(exc)
     return any(s in text for s in ("shards failed", "search_phase_execution", "parse", "Missing search type result"))
+
+
+def _hides_reason(exc: GraylogError) -> bool:
+    """Universal search on 4.x-5.x answers any failed search with this; views search names the cause."""
+    return exc.status == 500 and "Missing search type result" in str(exc)
+
+
+def _too_many_clauses(exc: GraylogError) -> bool:
+    """A word without a field is looked for in every text field of the index, so a few OR-ed words can pass the
+    search backend's clause limit (1024)."""
+    text = str(exc).lower()
+    return "too_many_nested_clauses" in text or "too_many_clauses" in text or "maxclausecount" in text
 
 
 def _gone(exc: GraylogError) -> bool:
@@ -214,6 +230,12 @@ class Graylog:
         return out
 
     async def _explain(self, exc: GraylogError, query: str, tr: TimeRange, streams: tuple[str, ...]) -> None:
+        if _too_many_clauses(exc):
+            raise QueryError(
+                f"query {query!r} expands to too many clauses: a word without a field is looked for in every text "
+                "field. Name the field, as in message:(a OR b), or split the query",
+                exc.status,
+            ) from None
         if _query_failure(exc):
             problems = await self.validate(query, tr, streams)
             if problems:
@@ -225,12 +247,26 @@ class Graylog:
                     exc.status,
                 ) from None
 
+    async def _within_clauses(self, query: str, run: Callable[[str], Awaitable[T]]) -> T:
+        """Run a query; when it expands to too many clauses, run it again with its bare words limited to the
+        message. ``field:(...)`` only sets the field of the words inside that have none."""
+        try:
+            return await run(query)
+        except GraylogError as exc:
+            if not _too_many_clauses(exc):
+                raise
+        result = await run(f"message:({query})")
+        log.info("instance %s: too many clauses; bare words limited to message", self.cfg.name)
+        if (narrowed := narrowed_queries.get()) is not None:
+            narrowed.append(query)
+        return result
+
     # ------------------------------------------------------------------ messages
 
     async def search(self, mq: MessageQuery) -> MessagePage:
         await self.ensure()
         try:
-            return await self._search(mq)
+            return await self._within_clauses(mq.query, lambda q: self._search(dataclasses.replace(mq, query=q)))
         except GraylogError as exc:
             await self._explain(exc, mq.query, mq.timerange, mq.streams)
             raise
@@ -239,6 +275,7 @@ class Graylog:
         last: GraylogError | None = None
         denied: list[str] = []
         first_denied: PermissionDenied | None = None
+        hidden: GraylogError | None = None
         for name in list(self.message_apis):
             query = mq
             if name == "scripting" and mq.fields is None:
@@ -253,6 +290,9 @@ class Graylog:
                 first_denied = first_denied or exc
                 continue
             except GraylogError as exc:
+                if _hides_reason(exc) and name != self.message_apis[-1]:
+                    hidden = exc
+                    continue
                 if not _gone(exc):
                     raise
                 log.warning("instance %s: %s message API unavailable (%s); falling back", self.cfg.name, name, exc)
@@ -261,6 +301,8 @@ class Graylog:
                 continue
             _demote(self.message_apis, denied)
             return page
+        if hidden is not None:
+            raise hidden
         if first_denied is not None:
             raise PermissionDenied(f"{first_denied} (also refused: {', '.join(denied[1:]) or 'no other API'})", 403)
         raise GraylogError(f"no message search API is available on instance '{self.cfg.name}': {last}")
@@ -312,7 +354,9 @@ class Graylog:
     ) -> AggResult:
         await self.ensure()
         try:
-            return await self._aggregate(query, tr, streams, group_by, limit, metrics)
+            return await self._within_clauses(
+                query, lambda q: self._aggregate(q, tr, streams, group_by, limit, metrics)
+            )
         except GraylogError as exc:
             sampleable = len(group_by) == 1 and all(m.function == "count" or m.field == "timestamp" for m in metrics)
             if _not_aggregatable(exc) and sampleable:
@@ -332,7 +376,7 @@ class Graylog:
             size = min(SAMPLE_PAGE, SAMPLE_SIZE - seen)
             mq = MessageQuery(query=query, timerange=tr, streams=streams, fields=(field, "timestamp"), limit=size,
                               offset=seen)  # fmt: skip
-            page = await self._search(mq)
+            page = await self.search(mq)
             total = page.total if total is None else total
             for msg in page.messages:
                 value = msg.fields.get(field)
@@ -409,7 +453,9 @@ class Graylog:
     async def histogram(self, query: str, tr: TimeRange, streams: tuple[str, ...], interval: str) -> AggResult:
         await self.ensure()
         try:
-            return await self._backends["views"].histogram(query, tr, streams, interval)
+            return await self._within_clauses(
+                query, lambda q: self._backends["views"].histogram(q, tr, streams, interval)
+            )
         except GraylogError as exc:
             await self._explain(exc, query, tr, streams)
             raise
@@ -427,7 +473,10 @@ class Graylog:
         """Date histogram split by the values of one field (rows keyed [bucket, value])."""
         await self.ensure()
         try:
-            return await self._backends["views"].histogram_by(query, tr, streams, interval, field, limit, metrics)
+            return await self._within_clauses(
+                query,
+                lambda q: self._backends["views"].histogram_by(q, tr, streams, interval, field, limit, metrics),
+            )
         except GraylogError as exc:
             await self._explain(exc, query, tr, streams)
             raise
@@ -435,7 +484,7 @@ class Graylog:
     async def count(self, query: str, tr: TimeRange, streams: tuple[str, ...]) -> int:
         await self.ensure()
         try:
-            return await self._backends["views"].count(query, tr, streams)
+            return await self._within_clauses(query, lambda q: self._backends["views"].count(q, tr, streams))
         except AuthError:
             raise
         except GraylogError as exc:
@@ -461,8 +510,8 @@ class Graylog:
         return self._streams
 
     async def resolve_streams(self, names: list[str] | None) -> tuple[str, ...]:
-        """Accept stream titles (case-insensitive) or ids; return ids."""
-        if not names:
+        """Accept stream titles (case-insensitive) or ids; return ids. ``["*"]`` is every stream: no ids."""
+        if not names or wants_everything(names):
             return ()
         streams = await self.streams()
         by_id = {s.get("id"): s for s in streams}
@@ -488,6 +537,19 @@ class Graylog:
             self._field_names = {str(f["name"]) for f in await self.fields() if f.get("name")}
             self._field_names_at = time.monotonic()
         return self._field_names
+
+    async def group_field(self, group_by: str) -> str:
+        """The field behind a group name ('exception', 'logger') or the field itself. A default that does not exist
+        here gives way to the first of its other names that does; a configured field never does."""
+        configured = self.cfg.group_fields.get(group_by)
+        if configured is None or configured != DEFAULT_GROUP_FIELDS.get(group_by):
+            return configured or group_by
+        try:
+            names = await self.field_names()
+        except GraylogError:
+            return configured
+        others = GROUP_FIELD_NAMES.get(group_by, ())
+        return next((f for f in (configured, *others) if f in names), configured)
 
     async def fields(self) -> list[dict[str, Any]]:
         await self.ensure()

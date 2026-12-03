@@ -11,7 +11,7 @@ import contextlib
 import logging
 import re
 import statistics
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -20,9 +20,9 @@ from graylog_mcp import recover, ui_links
 from graylog_mcp.ask.providers import Providers
 from graylog_mcp.backends import TEXT_FIELDS, Graylog
 from graylog_mcp.backends.base import COUNT, MessageQuery, Metric, RawMessage
-from graylog_mcp.client import GraylogError, requests_sent
+from graylog_mcp.client import GraylogError, QueryError, requests_sent
 from graylog_mcp.config import Config, InstanceConfig
-from graylog_mcp.focus import guess_service, mentions_field, wants_everything
+from graylog_mcp.focus import MIN_SCORE, SAME_NAME, guess_service, mentions_field, name_query, wants_everything
 from graylog_mcp.redact import Redactor
 from graylog_mcp.shaping import Budget, Shaper, dedup, dumps, group_key, is_error_level, is_internal, truncate
 from graylog_mcp.timerange import (
@@ -183,6 +183,33 @@ class FocusScope:
 WIDEN = "streams=['*'] searches every stream; a query naming a service field (e.g. application:other) another service"
 
 
+async def _guess_focus(
+    gl: Graylog, repo_names: Sequence[str], fields: Sequence[str], stream_ids: tuple[str, ...]
+) -> tuple[str, str] | None:
+    """The service field and value that clearly name the repository.
+
+    Grouping a day of every service's logs takes a busy Graylog many seconds, so the values are first filtered by
+    the name: the last hour when one has the very name, else the whole day, where every contender is seen. Only a
+    name spelled differently is left to the list of services of the last hour.
+    """
+    for window, by_name, min_score in (("1h", True, SAME_NAME), ("24h", True, MIN_SCORE), ("1h", False, MIN_SCORE)):
+        tr = resolve_range(window, None, None, gl.cfg.tz, default=window)
+        queries = [name_query(escape_field(f), repo_names) if by_name else "*" for f in fields]
+        wanted = [(f, q) for f, q in zip(fields, queries, strict=True) if q]
+        found = await asyncio.gather(
+            *(gl.aggregate(q, tr, stream_ids, [f], 300, [COUNT]) for f, q in wanted), return_exceptions=True
+        )
+        for (name, _), agg in zip(wanted, found, strict=True):
+            if isinstance(agg, QueryError) and by_name:
+                continue  # regexes are not allowed here: the list of services is left
+            if isinstance(agg, BaseException):
+                raise agg
+            seen = [str(r.keys[0]) for r in agg.rows if r.keys and r.keys[0] is not None]
+            if match := guess_service(repo_names, seen, min_score):
+                return name, match
+    return None
+
+
 async def resolve_focus(app: App, gl: Graylog) -> FocusScope | None:
     """[focus] of the repository, resolved once per instance; None when there is none or nothing matched."""
     focus = app.config.focus
@@ -199,14 +226,9 @@ async def resolve_focus(app: App, gl: Graylog) -> FocusScope | None:
         values, origin = focus.services, "focus.service in the config"
         if not values and focus.auto and focus.repo_names:
             origin = f"guessed from the repository name {focus.repo_names[0]!r}"
-            tr = resolve_range("24h", None, None, gl.cfg.tz, default="24h")
-            for candidate in [f for f in service_fields if f != "source"][:3]:
-                agg = await gl.aggregate("*", tr, stream_ids, [candidate], 300, [COUNT])
-                seen = [str(r.keys[0]) for r in agg.rows if r.keys and r.keys[0] is not None]
-                match = guess_service(focus.repo_names, seen)
-                if match:
-                    field_name, values = candidate, (match,)
-                    break
+            candidates = [f for f in service_fields if f != "source"][:3]
+            if found := await _guess_focus(gl, focus.repo_names, candidates, stream_ids):
+                field_name, values = found[0], (found[1],)
     except GraylogError as exc:
         log.warning("instance %s: cannot resolve the focus (%s); searching without it", gl.cfg.name, exc)
         return None  # not cached: try again on the next call
@@ -339,7 +361,8 @@ async def search_logs(
             )
         )
 
-    page = await run(effective)
+    async with _wildcard_help(app, gl, effective, tr, stream_ids):
+        page = await run(effective)
     suggestions: list[dict[str, Any]] | None = None
     if not page.messages and offset == 0:
         rec = await recover.recover(gl, query, effective, tr, stream_ids, focus is not None)
@@ -394,6 +417,20 @@ async def search_logs(
         if diagnosis:
             out["diagnosis"] = diagnosis
     return out
+
+
+@contextlib.asynccontextmanager
+async def _wildcard_help(
+    app: App, gl: Graylog, query: str, tr: TimeRange, streams: tuple[str, ...]
+) -> AsyncIterator[None]:
+    """Add the values a refused leading wildcard would have matched to Graylog's error."""
+    try:
+        yield
+    except QueryError as exc:
+        if "not allowed as first character" not in str(exc):
+            raise
+        advice = await recover.leading_wildcards(gl, query, tr, streams, app.redact_key)
+        raise QueryError(f"{exc} {advice}".strip(), exc.status) from None
 
 
 async def _diagnose(
@@ -465,7 +502,8 @@ async def count_logs(
     tr = _range(gl, range, from_time, to_time, "15m")
     effective, stream_ids, focus = await apply_focus(app, gl, query, streams)
     effective, rewritten = await _safe_rewrite(gl, query, effective)
-    count = await gl.count(effective, tr, stream_ids)
+    async with _wildcard_help(app, gl, effective, tr, stream_ids):
+        count = await gl.count(effective, tr, stream_ids)
     suggestions: list[dict[str, Any]] | None = None
     if count == 0:
         rec = await recover.recover(gl, query, effective, tr, stream_ids, focus is not None)
@@ -717,10 +755,6 @@ def _sampled_note(field: str, sampled: int, total: int | None) -> dict[str, Any]
     }
 
 
-def _group_field(gl: Graylog, group_by: str) -> str:
-    return gl.cfg.group_fields.get(group_by, group_by)
-
-
 async def error_summary(
     app: App,
     range: str | None = "1h",
@@ -736,7 +770,7 @@ async def error_summary(
     gl = app.gl(instance)
     tr = _range(gl, range, from_time, to_time, "1h")
     limit = max(1, min(limit, app.config.limits.max_groups))
-    field = _group_field(gl, group_by)
+    field = await gl.group_field(group_by)
     focused, stream_ids, focus = await apply_focus(app, gl, query, streams, about=field)
     q = and_queries(gl.cfg.error_query, focused)
     metrics = [COUNT, Metric("min", "timestamp"), Metric("max", "timestamp")]
@@ -822,7 +856,8 @@ async def log_histogram(
             raise ToolInputError(f"interval {interval} gives more than 500 buckets for this range; use a larger one")
     else:
         unit, secs = choose_interval(tr)
-    agg = await gl.histogram(effective, tr, stream_ids, unit)
+    async with _wildcard_help(app, gl, effective, tr, stream_ids):
+        agg = await gl.histogram(effective, tr, stream_ids, unit)
     counts: dict[int, int] = {}
     for row in agg.rows:
         t = parse_graylog_ts(row.keys[0] if row.keys else None)
@@ -888,7 +923,8 @@ async def top_values(
     tr = _range(gl, range, from_time, to_time, "1h")
     effective, stream_ids, focus = await apply_focus(app, gl, query, streams, about=field)
     limit = max(1, min(limit, app.config.limits.max_groups))
-    agg = await gl.aggregate(effective, tr, stream_ids, [field], limit + 1, [COUNT])
+    async with _wildcard_help(app, gl, effective, tr, stream_ids):
+        agg = await gl.aggregate(effective, tr, stream_ids, [field], limit + 1, [COUNT])
     total = agg.total if agg.total is not None else await gl.count(effective, tr, stream_ids)
     rows, missing = agg.split_missing()
     base = agg.sampled if agg.sampled is not None else total  # percentages of what was counted
@@ -957,7 +993,7 @@ async def compare_periods(
     if cur.start >= cur.end or base.start >= base.end:
         raise ToolInputError("a period is empty (is split_at in the future?)")
 
-    field = _group_field(gl, group_by)
+    field = await gl.group_field(group_by)
     focused, stream_ids, focus = await apply_focus(app, gl, query, streams, about=field)
     q = and_queries(gl.cfg.error_query if errors_only else None, focused)
     fetch = max(1, min(limit * 3, app.config.limits.max_groups))
@@ -1078,7 +1114,7 @@ async def list_fields(
         "truncated": budget.truncated,
         "trace_fields": list(gl.cfg.trace_fields),
         "error_query": gl.cfg.error_query,
-        "group_fields": gl.cfg.group_fields,
+        "group_fields": {name: await gl.group_field(name) for name in gl.cfg.group_fields},
     }
 
 

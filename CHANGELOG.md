@@ -11,7 +11,23 @@ All notable changes to this project are documented here. The format follows
   the environments ChatGPT may read, writes `[http.oauth]` and `remote_access` into your config and restarts the
   server. The card says whether the channel actually answers on its port.
 
+### Changed
+- `search_logs` with `fields` asks universal search for those fields only.
+- The service of a repository is looked up by its name instead of by listing every service of the last day, which
+  took a busy Graylog up to 30 seconds on the first call of a session. Names written differently are recognised too:
+  run together (`orderrouting`), in CamelCase, with the words in another order, or with a namespace in front
+  (`acme-order-sync` for `ordersync`). Several that fit are still not guessed between.
+- A refused leading wildcard (`application:*pay*`) names the values of the field that match.
+
 ### Fixed
+- `aggregate kind="errors"`, `compare_periods`, `ask` and the `new_error_types` scan rule found no groups where logs
+  name the exception or the logger otherwise (`exceptionClass`, `loggerName`): a default `group_fields` entry that
+  does not exist gives way to the first of its other names that does. A configured field is never replaced.
+- A query whose words without a field expand past the search backend's clause limit no longer fails, which turned
+  several built-in scan rules off on indices with many fields: it runs again with those words looked for in
+  `message`, and the result says so (`narrowed`). Where universal search hides its reason ("Missing search type
+  result!"), views search is asked, and the query is no longer called bad syntax.
+- `streams=["*"]` works in every tool, `trace_request` and `root_cause` included.
 - The admin page's Logs with an empty search, and `scan` with `exclude` set and no query, no longer send Graylog
   `(*)`, which it refuses ("'*' or '?' not allowed as first character in WildcardQuery").
 

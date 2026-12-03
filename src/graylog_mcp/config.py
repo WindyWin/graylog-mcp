@@ -50,6 +50,14 @@ DEFAULT_GROUP_FIELDS = {
     "logger": "logger_name",
     "exception": "exception_class",
 }
+# other names of the same thing, used where the default field does not exist; names that hold a class first
+GROUP_FIELD_NAMES = {
+    "logger": ("logger_name", "loggerName", "LoggerName", "logger", "log.logger", "logger.name"),
+    "exception": (
+        "exception_class", "exceptionClass", "exception_type", "exceptionType", "ExceptionType", "error.type",
+        "error_type", "error_class", "exception",
+    ),
+}  # fmt: skip
 DEFAULT_FIELDS = ["timestamp", "source", "level", "message"]
 DEFAULT_VERSION_FIELDS = [
     "app_version",

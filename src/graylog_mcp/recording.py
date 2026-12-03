@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from graylog_mcp import usage
-from graylog_mcp.client import GraylogError, SpanLog, requests_sent, spans_recorded
+from graylog_mcp.client import GraylogError, SpanLog, narrowed_queries, requests_sent, spans_recorded
 from graylog_mcp.config import ConfigError
 from graylog_mcp.operations import Operation
 from graylog_mcp.shaping import dumps
@@ -29,6 +29,10 @@ PROCESS = uuid.uuid4().hex  # with stdio one process serves one client session
 MAX_CONVERSATIONS = 256  # conversations whose call count is kept, least recently used dropped
 PLAYGROUND = "playground"
 EXPLORER = "explorer"  # the admin page's log explorer
+NARROWED = (
+    "a query expanded to more clauses than this Graylog allows, so its words without a field were looked for in "
+    "message only (not in full_message or source)"
+)
 
 _seq: OrderedDict[str, int] = OrderedDict()
 
@@ -135,6 +139,8 @@ async def run_recorded(
     started = time.monotonic()
     sent, spans = [0], SpanLog()
     sent_token, spans_token = requests_sent.set(sent), spans_recorded.set(spans)
+    narrowed: list[str] = []
+    narrowed_token = narrowed_queries.set(narrowed)
     app: Any = None
     result: Any = None
     text, error, status = "", None, "ok"
@@ -149,6 +155,8 @@ async def run_recorded(
         result = op.fn(app, **kwargs)
         if inspect.isawaitable(result):
             result = await result
+        if narrowed and isinstance(result, dict):
+            result["narrowed"] = NARROWED
         text = dumps(result)
         return result, text
     except asyncio.CancelledError:
@@ -168,3 +176,4 @@ async def run_recorded(
         )  # fmt: skip
         requests_sent.reset(sent_token)
         spans_recorded.reset(spans_token)
+        narrowed_queries.reset(narrowed_token)

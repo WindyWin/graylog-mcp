@@ -17,6 +17,7 @@ from typing import Any
 from graylog_mcp.backends import Graylog
 from graylog_mcp.backends.base import COUNT, MessageQuery
 from graylog_mcp.client import GraylogError
+from graylog_mcp.config import GROUP_FIELD_NAMES
 from graylog_mcp.timerange import resolve_range
 from graylog_mcp.tools import App, escape_field
 
@@ -45,9 +46,7 @@ CANDIDATES: dict[str, list[str]] = {
         "http_status", "status_code", "statusCode", "http_status_code", "response_status", "http.status_code",
         "status",
     ],
-    "exception": ["exception_class", "exception", "ExceptionType", "exception_type", "error_type", "error.type",
-                  "exceptionClass", "error_class"],
-    "logger": ["logger_name", "logger", "LoggerName", "loggerName", "log.logger", "logger.name"],
+    **{name: list(fields) for name, fields in GROUP_FIELD_NAMES.items()},
     "level": ["level", "severity", "log_level", "loglevel", "levelname", "Severity", "log.level"],
 }  # fmt: skip
 NUMERIC_TYPES = {"long", "int", "integer", "double", "float", "short", "byte", "scaled_float", "numeric"}

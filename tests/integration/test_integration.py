@@ -13,10 +13,13 @@ import pytest
 
 from graylog_mcp import scan, tools
 from graylog_mcp import trace as tracing
+from graylog_mcp.backends.base import COUNT
 from graylog_mcp.client import READ_ONLY_POSTS, QueryError
 from graylog_mcp.config import parse_config
+from graylog_mcp.focus import name_query
+from graylog_mcp.timerange import resolve_range
 from graylog_mcp.tools import App
-from tests.test_tools_contract import LEAKS, assert_clean
+from tests.test_tools_contract import LEAKS, assert_clean, assert_read_only
 
 pytestmark = [
     pytest.mark.integration,
@@ -261,3 +264,22 @@ async def test_log_explorer(app):
     assert one["total"] == 6 and one["duration_ms"] == 1000 and one["messages"][0]["offset_ms"] == 0
     page = await explorer.messages(app, range="40d", limit=3, offset=3)
     assert page["total"] >= 6096 and len(page["messages"]) == 3
+
+
+async def test_selected_fields_and_many_bare_words(app, recorder):
+    selected = await tools.search_logs(app, query="deadlock", range="1d", fields=["message"], dedup_lines=False)
+    assert all(m["ts"] and m["ref"] and "deadlock" in m["message"] for m in selected["messages"]), selected
+
+    wide = await tools.count_logs(app, query=" OR ".join(["deadlock", *(f"zz{i}" for i in range(300))]), range="1d")
+    assert wide["count"] == 6, wide
+    assert_read_only(recorder)
+
+
+async def test_a_service_is_found_by_its_name(app):
+    gl = app.gl(None)
+    await gl.ensure()
+    for repo in ("payment-service", "Payment", "pay_ment"):
+        assert await tools._guess_focus(gl, [repo], ["service"], ()) == ("service", "payment"), repo
+    day = resolve_range("1d", None, None, gl.cfg.tz)
+    found = await gl.aggregate(name_query("service", ["paymentservice"]), day, (), ["service"], 10, [COUNT])
+    assert [r.keys[0] for r in found.rows if r.keys] == ["payment"]
