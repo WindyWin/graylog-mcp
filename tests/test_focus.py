@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import json
+from datetime import datetime
+
 import pytest
 
 from graylog_mcp import tools
 from graylog_mcp.config import ConfigError, parse_config
-from graylog_mcp.focus import guess_service, mentions_field
+from graylog_mcp.focus import guess_service, mentions_field, name_query
 from graylog_mcp.tools import App
 from tests.conftest import make_config
-from tests.fake_graylog import PAY, FakeGraylog
+from tests.fake_graylog import PAY, FakeGraylog, LuceneError, compile_query
 from tests.test_regressions import _add
 from tests.test_repos import make_repo
 
@@ -22,6 +25,48 @@ def test_guess_service():
     assert guess_service(["billing"], values) is None
     assert guess_service(["mdm"], ["mdm-api", "mdm-app"]) is None  # two equally good: no guess
     assert guess_service(["payment"], ["payment", "payment-api"]) == "payment"  # the exact name wins
+
+
+SHOP = ["shop-order-routing-service", "shop-order-routing-web-app-service", "shop-order-routing-rule-service"]
+
+
+@pytest.mark.parametrize(
+    "repo, values, found",
+    [
+        ("orderroutingservice", SHOP, SHOP[0]),  # run together, and the services carry a namespace
+        ("orderroutingwebappservice", SHOP, SHOP[1]),
+        ("order-routing-rule", SHOP, SHOP[2]),
+        ("AcmeServiceMDM", ["acme-mdm-service", "acme-service"], "acme-mdm-service"),  # words in another order
+        ("AcmeServiceMDM", ["acme-app-mdm-service"], None),  # may be another service
+        ("PaymentApi", ["payment", "payments-archive"], "payment"),
+        ("shop-order-sync", ["order-sync-service"], "order-sync-service"),  # the repository carries the namespace
+        ("ordersync", ["erp-order-sync", "crm-order-sync"], None),  # two namespaces: no guess
+        ("gateway", ["payment-gateway"], None),  # a word of another name is not a namespace
+        ("routing", SHOP, None),
+    ],
+)
+def test_names_written_differently(repo, values, found):
+    assert guess_service([repo], values) == found
+
+
+@pytest.mark.parametrize(
+    "repo, matching, other",
+    [
+        ("orderroutingservice", ["shop-order-routing-service", "OrderRouting", "order_routing.v2"], "shop"),
+        ("AcmeServiceMDM", ["acme-mdm-service", "MDM-Acme"], "acme-service"),
+        ("payment-svc", ["payment", "erp-payment-api"], "pay"),
+    ],
+)  # fmt: skip
+def test_name_query_finds_the_ways_a_name_is_written(repo, matching, other):
+    pred = compile_query(name_query("service", [repo]))
+    assert all(pred({"service": v}) for v in matching)
+    assert not pred({"service": other})
+
+
+def test_name_query_needs_a_name_worth_looking_for():
+    assert name_query("service", ["api", "x"]) is None
+    odd = name_query("service", ['a/b"c-payment'])
+    assert odd.count("/") == 2 and '"' not in odd  # nothing of the name but letters and digits reaches the regex
 
 
 def test_mentions_field():
@@ -71,6 +116,56 @@ async def test_focus_guessed_from_repository(tmp_path):
     assert other["count"] > 0 and "focus" not in other
     listing = await tools.list_instances(app)
     assert listing["focus"]["service"] == 'service:"payment"'
+
+
+def _windows(fake) -> list[float]:
+    """Hours of each range the services were listed over, in order."""
+    hours = []
+    for req in fake.requests:
+        body = json.loads(req.content) if req.method == "POST" else {}
+        if body.get("group_by") and (tr := body.get("timerange")):
+            start, end = (datetime.fromisoformat(tr[k].replace("Z", "+00:00")) for k in ("from", "to"))
+            hours.append((end - start).total_seconds() / 3600)
+    return hours
+
+
+async def test_the_same_name_is_found_without_reading_a_day(tmp_path):
+    app, fake = app_for(repo=make_repo(tmp_path, "payment-service"))
+    await tools.count_logs(app, range="2h")
+    assert set(_windows(fake)) == {1.0}
+
+
+async def test_a_day_is_never_read_whole(tmp_path):
+    """Grouping every message of a day takes a busy Graylog many seconds."""
+    app, fake = app_for(repo=make_repo(tmp_path, "unrelated-tool"))
+    await tools.count_logs(app, range="2h")
+    grouped = [json.loads(r.content) for r in fake.requests if r.method == "POST"]
+    day = [b for b in grouped if b.get("group_by") and b["query"] == "*"]
+    assert set(_windows(fake)) == {1.0, 24.0} and len(day) == 1
+
+
+async def test_a_graylog_without_regexes_still_guesses(tmp_path, monkeypatch):
+    app, fake = app_for(repo=make_repo(tmp_path, "payment-service"))
+    real = fake.select
+
+    def select(query, *args):
+        if ":/" in query:
+            raise LuceneError("regular expressions are not allowed")
+        return real(query, *args)
+
+    monkeypatch.setattr(fake, "select", select)
+    out = await tools.count_logs(app, range="2h")
+    assert out["focus"]["service"] == 'service:"payment"'
+
+
+async def test_a_misspelled_name_or_a_quiet_service_is_still_found(tmp_path):
+    app, fake = app_for(repo=make_repo(tmp_path, "paymnt"))
+    out = await tools.count_logs(app, range="2h")
+    assert out["focus"]["service"] == 'service:"payment"'
+    app, fake = app_for(repo=make_repo(tmp_path, "archive"))
+    _add(fake, 5 * 3600, service="archive", message="nightly run")
+    out = await tools.count_logs(app, range="12h")
+    assert out["focus"]["service"] == 'service:"archive"' and out["count"] == 1
 
 
 async def test_focus_steps_aside_when_grouping_by_service(tmp_path):

@@ -35,6 +35,8 @@ already masked ([REDACTED], [EMAIL], [CARD], [PHONE], ...); never try to recover
 
 Query syntax (Lucene, as in the Graylog search bar):
 - field:value, field:"exact phrase", AND / OR / NOT (upper case), parentheses for grouping.
+- Several words OR-ed: message:(timeout OR refused OR reset). Without a field each word is looked for in every text
+  field, and a few of them can be too many; a result with 'narrowed' had them looked for in message only.
 - Wildcards: message:time*  (no leading wildcard). Existence: _exists_:trace_id.
 - Ranges: http_status:[500 TO 599], took_ms:>1000, level:<=3.
 - Escape special characters in values with quotes: path:"/api/v1/orders".

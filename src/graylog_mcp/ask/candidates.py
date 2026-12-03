@@ -136,8 +136,8 @@ async def error_candidates(
 
 
 async def _exception_field(gl: Graylog) -> str | None:
-    """The configured exception field, when this instance has it."""
-    name = gl.cfg.group_fields.get("exception")
+    """The field holding the exception, when this instance has one."""
+    name = await gl.group_field("exception")
     return name if name in await gl.field_names() else None
 
 

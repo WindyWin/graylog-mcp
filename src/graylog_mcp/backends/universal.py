@@ -26,6 +26,8 @@ class UniversalBackend:
             "sort": f"{mq.sort_field}:{mq.sort_order}",
             "decorate": "false",
         }
+        if mq.fields and not any("," in f for f in mq.fields):  # a comma separates names here
+            params["fields"] = ",".join(dict.fromkeys((*mq.fields, "timestamp")))
         if len(mq.streams) == 1:
             params["query"] = mq.query or "*"
             params["filter"] = f"streams:{mq.streams[0]}"

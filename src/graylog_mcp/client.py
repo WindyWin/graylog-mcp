@@ -41,6 +41,8 @@ RETRY_BASE_SECONDS = 0.5
 RETRY_MAX_SECONDS = 10.0
 # HTTP requests of the current tool call, retries included; a list so the tasks it gathers add to the same count
 requests_sent: ContextVar[list[int] | None] = ContextVar("requests_sent", default=None)
+# queries of the current tool call that only ran with their bare words limited to the message
+narrowed_queries: ContextVar[list[str] | None] = ContextVar("narrowed_queries", default=None)
 MAX_SPANS = 200  # requests kept per tool call; a scan of many rules sends more, those are only counted
 
 
