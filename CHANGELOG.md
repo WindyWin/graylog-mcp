@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-08
+
 ### Added
 - Operations, set up by an agent and approved by you: an *operation source* says how one log type names its requests
   (query and field roles, with optional route normalization), and the new `configure` tool proposes sources, checks them
