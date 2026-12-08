@@ -6,6 +6,7 @@ import httpx
 import pytest
 
 from graylog_mcp import tools, usage
+from graylog_mcp.client import GraylogError
 from graylog_mcp.usage_store import store
 from tests.conftest import make_config
 from tests.fake_graylog import FakeGraylog
@@ -137,3 +138,79 @@ def test_error_queries_follow_the_status_field_and_the_config():
     )
     own = make_config(investigation={"business_error_query": "message:declined", "technical_error_query": "level:<=2"})
     assert tools.error_queries(own.instance(None), "http_status") == ("message:declined", "level:<=2")
+
+
+async def test_the_service_breakdown_adds_a_series_and_the_change_against_yesterday_only_when_asked(explorer):
+    client, fake = explorer
+    for i in range(2):
+        _add(fake, seconds_ago=86400 + 100 + i, source="acme-api", service="orders", route="/orders")
+    async with client:
+        before = len([r for r in fake.requests if r.method == "POST"])
+        plain = (await client.get("/api/breakdown", params={"instance": "main"})).json()
+        middle = len([r for r in fake.requests if r.method == "POST"])
+        asked = (await client.get("/api/breakdown", params={"instance": "main", "trend": "1"})).json()
+        after = len([r for r in fake.requests if r.method == "POST"])
+    assert "trend" not in plain and all("trend" not in s for s in plain["services"])
+    assert asked["trend"] == {"interval_s": 1800, "against": "yesterday"}
+    rows = {s["value"]: s for s in asked["services"]}
+    orders = rows["orders"]["trend"]
+    assert len(orders["spark"]) in (47, 48) and 0 < sum(orders["spark"]) <= rows["orders"]["count"]
+    assert orders["before"] == 2 and orders["change_pct"] == (rows["orders"]["count"] - 2) * 50.0
+    assert rows["payment"]["trend"]["before"] == 0 and rows["payment"]["trend"]["change_pct"] is None
+    # one date histogram and one baseline count for all services, on top of the breakdown's own searches
+    assert after - middle == middle - before + 2
+
+
+async def test_a_week_of_services_is_compared_with_the_week_before(explorer):
+    client, fake = explorer
+    _add(fake, seconds_ago=86400 * 7 + 100, source="acme-api", service="orders", route="/orders")
+    async with client:
+        body = (await client.get("/api/breakdown", params={"instance": "main", "range": "7d", "trend": "1"})).json()
+    assert body["trend"]["against"] == "previous period"
+    assert {s["value"]: s["trend"]["before"] for s in body["services"]}["orders"] == 1
+
+
+@pytest.mark.parametrize("failure", [GraylogError("Graylog refused the request"), TimeoutError()])
+async def test_the_card_survives_a_failed_trend(explorer, monkeypatch, failure):
+    from graylog_mcp import explorer as module
+
+    client, _ = explorer
+
+    async def fails(*_args, **_kwargs):
+        raise failure
+
+    monkeypatch.setattr(module, "service_trends", fails)
+    async with client:
+        body = (await client.get("/api/breakdown", params={"instance": "main", "trend": "1"})).json()
+    assert body["services"] and "trend" not in body and all("trend" not in s for s in body["services"])
+
+
+def test_a_value_the_histogram_never_saw_has_no_trend_but_a_quiet_one_has_zeros():
+    from datetime import UTC, datetime, timedelta
+
+    from graylog_mcp.explorer import Trend
+    from graylog_mcp.timerange import TimeRange
+
+    end = datetime(2026, 11, 27, 12, 0, tzinfo=UTC)
+    at = {int((end - timedelta(minutes=5)).timestamp() * 1000): 4}
+    trend = Trend(TimeRange(end - timedelta(hours=1), end, "last 1h"), 600, "yesterday", {("a",): at}, {("a",): 2})
+    row = trend.row([("a",)], 4)
+    assert row and row["spark"] == [0, 0, 0, 0, 0, 4] and row["before"] == 2 and row["change_pct"] == 100.0
+    assert trend.row([("[REDACTED]",)], 4) is None  # counted, but not matched by the search for it
+    quiet = trend.row([("b",)], 0)
+    assert quiet and quiet["spark"] == [0] * 6 and quiet["change_pct"] is None
+
+
+def test_only_whole_buckets_are_plotted_so_the_edges_do_not_draw_a_false_drop():
+    from datetime import UTC, datetime, timedelta
+
+    from graylog_mcp.explorer import Trend
+    from graylog_mcp.timerange import TimeRange
+
+    end = datetime(2026, 11, 27, 12, 4, 30, tzinfo=UTC)  # 12:04:30, buckets of ten minutes
+    start = end - timedelta(hours=1)  # 11:04:30
+    ms = lambda h, m: int(datetime(2026, 11, 27, h, m, tzinfo=UTC).timestamp() * 1000)  # noqa: E731
+    seen = {ms(11, 0): 1, ms(11, 10): 7, ms(11, 50): 7, ms(12, 0): 2}  # the first and the last bucket are partial
+    trend = Trend(TimeRange(start, end, "last 1h"), 600, "yesterday", {("a",): seen}, {})
+    row = trend.row([("a",)], 17)
+    assert row and row["spark"] == [7, 0, 0, 0, 7]  # 11:10 to 12:00, whole buckets only

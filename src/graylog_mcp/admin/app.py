@@ -15,6 +15,7 @@ import hashlib
 import hmac
 import ipaddress
 import json
+import logging
 import mimetypes
 import re
 import secrets
@@ -32,7 +33,22 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, Response
 from starlette.routing import Route
 
-from graylog_mcp import __version__, bundle, explorer, explorer_traces, operations, rca, recover, tools, ui_links, usage
+from graylog_mcp import (
+    __version__,
+    bundle,
+    configuration,
+    explorer,
+    explorer_traces,
+    links,
+    monitors,
+    operations,
+    rca,
+    recover,
+    tools,
+    ui_links,
+    usage,
+    workloads,
+)
 from graylog_mcp import secrets as secret_store
 from graylog_mcp import usage_conversations as conversations
 from graylog_mcp.admin import forms
@@ -50,6 +66,7 @@ from graylog_mcp.config import (
     detect_repo,
     find_project_config,
     is_repo_path,
+    parse_monitors,
     resolve_repo_path,
 )
 from graylog_mcp.config import _parse_redaction as parse_redaction
@@ -58,6 +75,8 @@ from graylog_mcp.recording import EXPLORER, RecordContext, run_recorded
 from graylog_mcp.redact import PACKS, PROFILES, Redactor
 from graylog_mcp.setup import claude_trace, clients, configfile, connect, doctor
 from graylog_mcp.setup.detect import detect, local_timezone
+
+log = logging.getLogger(__name__)
 
 
 class AdminState:
@@ -775,6 +794,9 @@ def build_app(state: AdminState) -> Starlette:
         return JSONResponse({"range": rng, "bucket_hours": step, "environments": list(rows)})
 
     explorer_ops = {
+        "operations": (Operation("explorer_operations", workloads.breakdown), ("top",)),
+        "operation_series": (Operation("explorer_operation_series", workloads.operation_series), ()),
+        "operation_links": (Operation("explorer_operation_links", links.operation_links), ()),
         "dashboard": (Operation("explorer_dashboard", explorer.dashboard), ("top",)),
         "messages": (Operation("explorer_messages", explorer.messages), ("limit", "offset")),
         "traces": (Operation("explorer_traces", explorer_traces.traces), ("limit",)),
@@ -786,9 +808,25 @@ def build_app(state: AdminState) -> Starlette:
     async def explore(request: Request) -> Response:
         """The log explorer's reads (``explorer.py``), recorded apart from the model's calls; ``refresh=1`` (the
         page refreshing itself) is not recorded at all."""
-        op, numbers = explorer_ops[request.url.path.rsplit("/api/explorer/", 1)[1].split("/", 1)[0]]
+        view = request.url.path.partition("/api/explorer")[2].strip("/").split("/", 1)[0] or "operations"
         params = request.query_params
+        if view == "operations" and params.get("series") == "1":
+            view = "operation_series"
+        elif view == "operations" and params.get("links") == "1":
+            view = "operation_links"
+        op, numbers = explorer_ops[view]
         args: dict[str, Any] = {arg: params[name] for name, arg in explorer_params.items() if params.get(name)}
+        if op.fn is workloads.breakdown:
+            args.update(
+                {
+                    k: params[k]
+                    for k in ("level", "service", "source", "parent", "method", "parent_source")
+                    if params.get(k)
+                }
+            )
+            args["trend"] = params.get("trend") == "1"
+        if op.fn is workloads.operation_series or op.fn is links.operation_links:
+            args.update({k: params[k] for k in ("service", "source", "parent", "method") if params.get(k)})
         if op.fn is explorer_traces.trace:
             args.pop("query", None)
             args["trace_id"] = request.path_params["id"]
@@ -811,6 +849,70 @@ def build_app(state: AdminState) -> Starlette:
         except (ConfigError, ValueError) as exc:
             return _err(str(exc))
         return JSONResponse(result)
+
+    async def operations_status(request: Request) -> Response:
+        try:
+            app = await state.app()
+            result = configuration.status(app, request.query_params.get("instance"))
+            return JSONResponse(app.redactor.value(result))
+        except (ConfigError, ValueError) as exc:
+            return _err(str(exc))
+
+    async def operations_preview(request: Request) -> Response:
+        """What approving a pending proposal writes to config.toml. Local admin only; nothing is written."""
+        try:
+            app = await state.app()
+            gl = app.gl(request.query_params.get("instance"))
+            result = configuration.preview(app, gl.cfg.name, request.query_params.get("id", ""))
+            return JSONResponse(app.redactor.value(result))
+        except (ConfigError, ValueError) as exc:
+            return _err(str(exc))
+
+    async def operations_backtest(request: Request) -> Response:
+        """When a monitor, as the dialog has it, would have fired over the last 24 hours. Searches only."""
+        data = await _body(request)
+        try:
+            app = await state.app()
+            gl = app.gl(data.get("instance") or None)
+            monitor = parse_monitors(
+                [
+                    {
+                        "operation": data.get("operation"),
+                        "rules": data.get("rules"),
+                        "for": data.get("window") or "10m",
+                        "baseline": data.get("baseline") or "1d",
+                        "source": data.get("source") or "",
+                    }
+                ]
+            )[0]
+            return JSONResponse(app.redactor.value(await monitors.backtest(app, gl.cfg.name, monitor)))
+        except GraylogError as exc:  # Graylog's answer can quote the query: redacted like everything shown
+            status = 400 if isinstance(exc, QueryError) else 502
+            with contextlib.suppress(Exception):
+                return _err((await state.app()).redactor.value(str(exc)), status)
+            return _err("Graylog refused the request", status)
+        except (ConfigError, ValueError) as exc:
+            return _err(str(exc))
+
+    async def operations_configure(request: Request) -> Response:
+        try:
+            body = await _body(request)
+            author_token = configuration.AUTHOR.set("admin page")
+            try:
+                args = configuration_args(body)
+                result = await configuration.configure(await state.app(), **args)
+            finally:
+                configuration.AUTHOR.reset(author_token)
+            return JSONResponse(result)
+        except (ConfigError, ValueError, GraylogError) as exc:
+            with contextlib.suppress(Exception):
+                return _err((await state.app()).redactor.value(str(exc)))
+            return _err("Could not update operations configuration")
+
+    def configuration_args(body: dict[str, Any]) -> dict[str, Any]:
+        from graylog_mcp.toolspecs.configuration import ConfigureArgs
+
+        return ConfigureArgs.model_validate(body).model_dump()
 
     async def get_breakdown(request: Request) -> Response:
         """One environment by service, by level and by error type, through the same redacted tools the model uses."""
@@ -843,6 +945,18 @@ def build_app(state: AdminState) -> Starlette:
         except Exception as exc:  # an unreachable Graylog is shown on the card, not as a failed page
             return JSONResponse({"instance": name, "range": rng, "error": str(exc)[:300] or type(exc).__name__})
         failed = {str(v["value"]): v["count"] for v in service_errors.get("values") or []}
+        trend = None
+        if request.query_params.get("trend") == "1":
+            try:  # optional: the card is shown without it when Graylog cannot answer
+                trend = await asyncio.wait_for(
+                    explorer.service_trends(
+                        app, name, sf, {str(v["value"]): v["count"] for v in services.get("values") or []}, rng
+                    ),
+                    timeout=8,  # the card waits for this, so it gets less time than the counts above
+                )
+            except (GraylogError, TimeoutError) as exc:
+                log.debug("breakdown of %s: no trend: %s", name, exc)
+        rows = (trend or {}).get("rows", {})
         return JSONResponse(
             {
                 "instance": name,
@@ -850,7 +964,15 @@ def build_app(state: AdminState) -> Starlette:
                 "error_query": gl.cfg.error_query,
                 "service_field": sf,
                 "total": services.get("total") or 0,
-                "services": [{**v, "errors": failed.get(str(v["value"]), 0)} for v in services.get("values") or []],
+                "services": [
+                    {
+                        **v,
+                        "errors": failed.get(str(v["value"]), 0),
+                        **({"trend": rows.get(str(v["value"]))} if trend else {}),
+                    }
+                    for v in services.get("values") or []
+                ],
+                **({"trend": {"interval_s": trend["interval_s"], "against": trend["against"]}} if trend else {}),
                 "levels": levels.get("values") or [],
                 "errors_total": errs.get("total_errors") or 0,
                 "error_field": errs.get("group_by"),
@@ -1100,11 +1222,17 @@ def build_app(state: AdminState) -> Starlette:
         Route("/api/conversations/{id}", get_conversation),
         Route("/api/conversations/{id}/export", export_conversation),
         Route("/api/logstats", get_logstats),
+        Route("/api/explorer", explore),
+        Route("/api/explorer/operations", explore),
         Route("/api/explorer/dashboard", explore),
         Route("/api/explorer/messages", explore),
         Route("/api/explorer/traces", explore),
         Route("/api/explorer/trace/{id:path}", explore),
         Route("/api/breakdown", get_breakdown),
+        Route("/api/operations", operations_status),
+        Route("/api/operations/preview", operations_preview),
+        Route("/api/operations/backtest", operations_backtest, methods=["POST"]),
+        Route("/api/operations", operations_configure, methods=["POST"]),
         Route("/api/learned", get_learned),
         Route("/api/learned/forget", forget_learned, methods=["POST"]),
         Route("/api/config", get_config),
@@ -1127,7 +1255,17 @@ def build_app(state: AdminState) -> Starlette:
         *remote_routes(state),
         Route("/{path:path}", index),  # last: what no route above takes
     ]
-    inner = Starlette(routes=routes)
+
+    @contextlib.asynccontextmanager
+    async def operations_lifespan(_app: Any):
+        try:
+            async with monitors.lifespan(state.app):
+                yield
+        finally:
+            if state._app is not None:
+                await state._app.close()
+
+    inner = Starlette(routes=routes, lifespan=operations_lifespan)
 
     async def guard(scope: dict[str, Any], receive: Any, send_raw: Any) -> None:
         if scope["type"] == "lifespan":
@@ -1158,6 +1296,7 @@ def build_app(state: AdminState) -> Starlette:
         await inner(scope, receive, send)
 
     guard.state = state  # type: ignore[attr-defined]
+    guard.lifespan = operations_lifespan  # type: ignore[attr-defined]
     return guard  # type: ignore[return-value]
 
 

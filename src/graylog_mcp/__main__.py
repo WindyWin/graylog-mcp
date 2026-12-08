@@ -104,7 +104,8 @@ def build_http_app(
     else:
         assert config is not None
         target = App.create(config, transport)
-    server = build_server(target)
+    # allowed_hosts names the hosts of a proxy in front of a loopback bind, so such a server is remote too
+    server = build_server(target, local=_is_loopback(host) and not http.allowed_hosts)
 
     from graylog_mcp.setup.service import installed
 
@@ -147,6 +148,11 @@ def with_admin(app: Any, admin: Any, prefix: str = "/admin") -> Any:
     from graylog_mcp.admin.app import ROOT_KEY
 
     async def dispatch(scope: dict, receive: Any, send: Any) -> None:
+        if scope["type"] == "lifespan" and hasattr(admin, "lifespan"):
+            # A mounted ASGI app does not receive its parent's lifespan automatically.
+            async with admin.lifespan(admin):
+                await app(scope, receive, send)
+            return
         path = scope.get("path", "") if scope["type"] == "http" else ""
         if path == prefix:
             await send(
@@ -323,7 +329,7 @@ def _version(argv: list[str]) -> int:
 
 SUBCOMMANDS = (
     "serve", "start", "stop", "status", "update", "init", "login", "logout", "repo", "doctor", "detect", "install",
-    "ui", "connect", "headers", "version", "bundle", "pair",
+    "ui", "connect", "headers", "version", "skill", "bundle", "pair",
     "keepalive",  # internal: what the login item runs on Windows and XDG desktops
     "hook",  # internal: what Claude Code runs once 'install claude-code --trace' added the hooks
 )  # fmt: skip
@@ -349,6 +355,7 @@ usage: graylog-mcp start|stop|status|update   the background server
        graylog-mcp pair [--list|--revoke ID]  a one-time code to pair ChatGPT web over [http.oauth]
        graylog-mcp doctor [options]           check config, connections, permissions and field mapping
        graylog-mcp detect [options]           suggest field names from the logs
+       graylog-mcp skill install|path         the Claude Code skill for setting up operations
        graylog-mcp install CLIENT [options]   register the server in claude-code, claude-desktop, cursor, vscode
 
 Run 'graylog-mcp COMMAND --help' for the options of a command.
@@ -865,15 +872,18 @@ def _doctor(argv: list[str]) -> int:
 def _detect(argv: list[str]) -> int:
     from graylog_mcp import tools
     from graylog_mcp.setup import configfile, connect
-    from graylog_mcp.setup.detect import detect
+    from graylog_mcp.setup.detect import detect, detect_operations
 
     parser = argparse.ArgumentParser(prog="graylog-mcp detect", description="Suggest field names from the logs")
     parser.add_argument("--config", "-c")
     parser.add_argument("--instance", help="environment to look at (default instance when omitted)")
     parser.add_argument("--range", default="24h")
     parser.add_argument("--apply", action="store_true", help="write the suggestions into [investigation]")
+    parser.add_argument("--operations", action="store_true", help="propose operation sources; requires approval")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
+    if args.operations and args.apply:
+        parser.error("--operations always saves a pending proposal; approve it in chat or on the admin page")
     _setup_logging("ERROR")
     try:
         config = _load_for_tools(args.config)
@@ -886,17 +896,21 @@ def _detect(argv: list[str]) -> int:
         try:
             gl = app.gl(args.instance)
             await gl.ensure()
-            return await detect(app, gl, args.range)
+            return await (detect_operations(app, gl, args.range) if args.operations else detect(app, gl, args.range))
         finally:
             await app.close()
 
     try:
         result = asyncio.run(run())
-    except (GraylogError, ConfigError) as exc:
+    except (GraylogError, ConfigError, ValueError) as exc:
         print(f"graylog-mcp detect: {exc}", file=sys.stderr)
         return 1
     if args.json:
         print(json.dumps(result, indent=2, ensure_ascii=False, default=str))
+    elif args.operations:
+        print(f"Operation sources: {result.get('status', result.get('hint', 'no candidates'))}")
+        if result.get("id"):
+            print(f"Proposal {result['id']} for {result['instance']}; review and approve on the admin page or in chat.")
     else:
         print(f"{result.get('total_messages', 0):,} messages in the last {args.range} of '{result.get('instance')}'")
         for key, value in (result.get("suggested") or {}).items():
@@ -1534,6 +1548,29 @@ def _tolerant_output() -> None:
             stream.reconfigure(errors="replace")
 
 
+def _skill(argv: list[str]) -> int:
+    """Copy the Claude Code skill that teaches an agent to set up operations into the user's skills folder."""
+    from graylog_mcp.setup import skill
+
+    parser = argparse.ArgumentParser(
+        prog="graylog-mcp skill", description="The Claude Code skill for setting up operation sources and monitors"
+    )
+    sub = parser.add_subparsers(dest="action", required=True)
+    inst = sub.add_parser("install", help="copy it into Claude Code's skills folder (replaces an older copy)")
+    where = inst.add_mutually_exclusive_group()
+    where.add_argument("--project", action="store_true", help="this folder's .claude/skills instead of your own")
+    where.add_argument("--dir", help="a skills folder of your choice")
+    sub.add_parser("path", help="print where the skill is in this installation")
+    args = parser.parse_args(argv)
+    if args.action == "path":
+        print(skill.source() / skill.NAME)
+        return 0
+    target = skill.install(Path(args.dir) if args.dir else None, project=args.project)
+    print(f"✓ installed the {skill.NAME} skill: {target}")
+    print("  Claude Code reads it in new sessions.")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     _tolerant_output()
     argv = list(sys.argv[1:] if argv is None else argv)
@@ -1562,6 +1599,7 @@ def main(argv: list[str] | None = None) -> int:
         "version": _version,
         "keepalive": _keepalive,
         "hook": _hook,
+        "skill": _skill,
     }
     return handlers[command](argv)
 

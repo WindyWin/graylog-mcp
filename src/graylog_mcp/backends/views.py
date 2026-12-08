@@ -162,8 +162,15 @@ class ViewsBackend:
         st = build_pivot(self.version, group_by, limit, metrics)
         return parse_pivot(await self._execute(build_search(query, tr, streams, st), st["id"]))
 
-    async def histogram(self, query: str, tr: TimeRange, streams: tuple[str, ...], interval: str) -> AggResult:
-        st = build_pivot(self.version, [], 0, [COUNT], interval=interval)
+    async def histogram(
+        self,
+        query: str,
+        tr: TimeRange,
+        streams: tuple[str, ...],
+        interval: str,
+        metrics: list[Metric] | None = None,
+    ) -> AggResult:
+        st = build_pivot(self.version, [], 0, metrics or [COUNT], interval=interval)
         return parse_pivot(await self._execute(build_search(query, tr, streams, st), st["id"]))
 
     async def histogram_by(
@@ -172,11 +179,11 @@ class ViewsBackend:
         tr: TimeRange,
         streams: tuple[str, ...],
         interval: str,
-        field: str,
+        field: str | list[str],
         limit: int,
         metrics: list[Metric],
     ) -> AggResult:
-        st = build_pivot(self.version, [field], limit, metrics, interval=interval)
+        st = build_pivot(self.version, [field] if isinstance(field, str) else field, limit, metrics, interval=interval)
         return parse_pivot(await self._execute(build_search(query, tr, streams, st), st["id"]))
 
     async def count(self, query: str, tr: TimeRange, streams: tuple[str, ...]) -> int:

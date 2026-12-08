@@ -30,7 +30,7 @@ import httpx
 
 _TOKEN = re.compile(
     r"\s*(?:(?P<lp>\()|(?P<rp>\))|(?P<op>AND|OR|NOT)(?=[\s()]|$)|"
-    r'(?P<term>(?:[^\s()"\\:]|\\.)+:(?:"(?:[^"\\]|\\.)*"|\[[^\]]*\]|[^\s()]+)|"(?:[^"\\]|\\.)*"|[^\s()]+))'
+    r'(?P<term>(?:[^\s()"\\:]|\\.)+:(?:/(?:[^/\\]|\\.)*/|"(?:[^"\\]|\\.)*"|\[[^\]]*\]|[^\s()]+)|"(?:[^"\\]|\\.)*"|[^\s()]+))'
 )
 
 
@@ -67,6 +67,9 @@ def _term_pred(term: str):
         field, value = _unescape(m.group(1)), m.group(2)
     if field == "_exists_":
         return lambda msg: msg.get(value) not in (None, "")
+    if field and value.startswith("/") and value.endswith("/"):
+        pattern = re.compile(value[1:-1])
+        return lambda msg: msg.get(field) is not None and bool(pattern.fullmatch(str(msg[field])))
     if value.startswith('"') and value.endswith('"') and len(value) >= 2:
         text = _unescape(value[1:-1])
         if field is None:
@@ -720,6 +723,8 @@ class FakeGraylog:
         if t == "avg":
             nums = [float(v) for v in vals if isinstance(v, int | float)]
             return sum(nums) / len(nums) if nums else None
+        if t == "sum":
+            return sum(float(v) for v in vals if isinstance(v, int | float))
         raise ValueError(t)
 
     def _ordered(self, items: list[tuple[tuple, list[dict]]], by: list[tuple[dict, bool]]) -> list:

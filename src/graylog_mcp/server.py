@@ -23,6 +23,7 @@ from graylog_mcp.recording import RecordContext, run_recorded
 from graylog_mcp.shared import AppPool
 from graylog_mcp.tools import App
 from graylog_mcp.toolspecs import TOOLS
+from graylog_mcp.toolspecs.configuration import CONFIGURE
 from graylog_mcp.toolspecs.spec import ToolSpec, flat_signature, resolve
 
 log = logging.getLogger(__name__)
@@ -116,11 +117,16 @@ open, fetch or edit it.
 """
 
 READ_ONLY = ToolAnnotations(read_only_hint=True, destructive_hint=False, idempotent_hint=True, open_world_hint=True)
+# configure writes local configuration, never Graylog: not read-only, not destructive, closed world
+LOCAL_STATE = ToolAnnotations(
+    read_only_hint=False, destructive_hint=False, idempotent_hint=False, open_world_hint=False
+)
 
 
-def build_server(app: App | AppPool, auth: tuple[Any, AuthSettings] | None = None) -> MCPServer:
+def build_server(app: App | AppPool, auth: tuple[Any, AuthSettings] | None = None, local: bool = True) -> MCPServer:
     """``app`` serves every call, or with a pool (shared server) the App of the caller's repository. ``auth``:
-    the OAuth authorization server provider and its settings, for the remote channel."""
+    the OAuth authorization server provider and its settings, for the remote channel. ``local``: False for a
+    server other machines reach, which does not offer the tool that writes this machine's configuration."""
     current: Callable[[], App]
     startup: App | None
     if isinstance(app, AppPool):
@@ -191,12 +197,13 @@ def build_server(app: App | AppPool, auth: tuple[Any, AuthSettings] | None = Non
             name=spec.name,
             title=spec.title,
             description=spec.description,
-            annotations=READ_ONLY.model_copy(update={"title": spec.title}),
+            annotations=(READ_ONLY if spec.read_only else LOCAL_STATE).model_copy(update={"title": spec.title}),
             structured_output=False,
         )
 
     for spec in TOOLS:
-        if spec.enabled(startup):
+        # configure changes this machine's config, so a remote client is never offered it
+        if spec.enabled(startup) and ((local and auth is None) or spec is not CONFIGURE):
             register(spec)
 
     # a shared server's repositories may declare prompts of their own; the default config's are offered

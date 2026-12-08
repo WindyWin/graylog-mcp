@@ -23,6 +23,8 @@ from typing import Any
 from graylog_mcp.config import RedactionConfig
 
 REDACTED = "[REDACTED]"
+# Every mark the built-in rules and profiles leave in place of what they hid.
+MARKS = re.compile(r"\[(?:REDACTED|EMAIL|CARD|PHONE|IBAN|IP|JWT|PRIVATE_KEY|VN_ID|SSN|NINO|AADHAAR|PAN)\]")
 
 _SECRET_WORDS = (
     r"pass(?:word|wd|phrase)?|pwd|secret|token|api[_-]?key|apikey|access[_-]?key|private[_-]?key|"
@@ -410,6 +412,11 @@ class Redactor:
         for rule in self.rules:
             value = self._apply(rule, value)
         return value
+
+    def masked(self, value: str) -> bool:
+        """Whether ``value`` holds a mark left in place of something hidden, a custom pattern's replacement too."""
+        custom = (c.replacement for c in self._cfg.patterns if c.replacement)
+        return bool(MARKS.search(value)) or any(mark in value for mark in custom)
 
     def explain(self, value: str) -> tuple[str, list[str]]:
         """Masked text and the names of the rules that changed it."""

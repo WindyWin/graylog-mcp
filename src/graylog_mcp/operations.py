@@ -14,6 +14,7 @@ from typing import Any
 from graylog_mcp import rca, scan, tools, trace
 from graylog_mcp.ask.pipeline import ask
 from graylog_mcp.config import ConfigError
+from graylog_mcp.configuration import configure
 from graylog_mcp.extract import extract_values
 from graylog_mcp.tools import App, ToolInputError
 
@@ -104,6 +105,7 @@ OPERATIONS: dict[str, Operation] = {
         _op(scan.list_scan_rules),
         _op(run_preset),
         _op(ask, playground=True),
+        _op(configure),
     )
 }
 # the admin page's quick-run chips, in display order

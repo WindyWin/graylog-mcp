@@ -11,6 +11,7 @@ import stat
 import sys
 import threading
 import time
+from dataclasses import replace
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
@@ -19,7 +20,9 @@ import pytest
 from graylog_mcp.__main__ import remote_channel_app
 from graylog_mcp.config import CHATGPT_REDIRECT, ConfigError, load_config
 from graylog_mcp.oauth_store import OAuthStore
-from graylog_mcp.remote_channel import SCOPE, PairingProvider, build_remote_app, remote_config
+from graylog_mcp.remote_channel import SCOPE, PairingProvider, auth_settings, build_remote_app, remote_config
+from graylog_mcp.server import build_server
+from graylog_mcp.tools import App
 from tests.conftest import make_config
 from tests.fake_graylog import FakeGraylog
 from tests.test_shared import _free_port
@@ -88,6 +91,47 @@ def test_a_remote_client_sees_only_the_remote_environments():
     with pytest.raises(ConfigError) as refused:
         cfg.instance("main")
     assert "configured instances: dev." in str(refused.value)
+
+
+@pytest.mark.parametrize("action", ["status", "propose_operations", "propose_monitor", "approve", "reject", "undo"])
+async def test_remote_clients_cannot_read_or_change_local_operation_settings(tmp_path, action):
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    local = build_server(App.create(remote(), FakeGraylog().transport))
+    assert "configure" in {t.name for t in await local.list_tools()}
+    server = build_server(App.create(remote_config(remote()), FakeGraylog().transport), auth=_auth(tmp_path))
+    assert "configure" not in {t.name for t in await server.list_tools()}
+    with pytest.raises(ToolError, match=r"[Uu]nknown tool"):
+        await server.call_tool("configure", {"action": action})
+
+
+@pytest.mark.parametrize(
+    ("host", "allowed_hosts", "local"),
+    [("127.0.0.1", (), True), ("0.0.0.0", (), False), ("127.0.0.1", ("logs.example.com",), False)],
+)
+async def test_only_a_server_this_machine_alone_reaches_offers_configure(monkeypatch, host, allowed_hosts, local):
+    from graylog_mcp import server as server_module
+    from graylog_mcp.__main__ import build_http_app
+
+    built = []
+    original = server_module.build_server
+
+    def build(*args, **kwargs):
+        built.append(original(*args, **kwargs))
+        return built[-1]
+
+    monkeypatch.setattr(server_module, "build_server", build)
+    cfg = remote()
+    cfg = replace(cfg, http=replace(cfg.http, auth_token="fake-token", allowed_hosts=allowed_hosts))
+    build_http_app(cfg, host, "/mcp", allow_no_auth=False, transport=FakeGraylog().transport)
+    assert ("configure" in {t.name for t in await built[0].list_tools()}) is local
+
+
+def _auth(tmp_path):
+    cfg = remote()
+    resource = cfg.http.oauth.public_url + cfg.http.path
+    provider = PairingProvider(cfg.http.oauth, OAuthStore(tmp_path / "auth.json"), resource)
+    return provider, auth_settings(cfg.http.oauth, cfg.http.path)
 
 
 class Client:

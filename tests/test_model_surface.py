@@ -15,7 +15,7 @@ async def test_what_the_model_receives_is_unchanged(make_app):
     app, _ = make_app()
     server = build_server(app)
     declared = [t.model_dump(mode="json", exclude_none=True) for t in await server.list_tools()]
-    assert len(declared) == 10
+    assert len(declared) == 11
     offered = [p.model_dump(mode="json", exclude_none=True) for p in await server.list_prompts()]
     surface = {"instructions": INSTRUCTIONS, "tools": declared, "prompts": offered}
     text = json.dumps(surface, indent=2, ensure_ascii=False) + "\n"

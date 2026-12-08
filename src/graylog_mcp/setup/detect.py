@@ -11,15 +11,19 @@ import asyncio
 import os
 import re
 from collections import Counter
+from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from graylog_mcp.backends import Graylog
 from graylog_mcp.backends.base import COUNT, MessageQuery
 from graylog_mcp.client import GraylogError
-from graylog_mcp.config import GROUP_FIELD_NAMES
+from graylog_mcp.config import GROUP_FIELD_NAMES, Workload
 from graylog_mcp.timerange import resolve_range
-from graylog_mcp.tools import App, escape_field
+from graylog_mcp.tools import App, and_queries, escape_field
+
+if TYPE_CHECKING:
+    from graylog_mcp.explorer import Scope
 
 CANDIDATES: dict[str, list[str]] = {
     "service_fields": [
@@ -46,9 +50,13 @@ CANDIDATES: dict[str, list[str]] = {
         "http_status", "status_code", "statusCode", "http_status_code", "response_status", "http.status_code",
         "status",
     ],
+    "code_fields": [
+        "error_code", "errorCode", "error_code_name", "app_error_code", "failure_code", "reason_code",
+    ],
     **{name: list(fields) for name, fields in GROUP_FIELD_NAMES.items()},
     "level": ["level", "severity", "log_level", "loglevel", "levelname", "Severity", "log.level"],
 }  # fmt: skip
+MAX_ERROR_SHARE = 0.5  # an error-code field on more of a log type's lines than this does not mean failure
 NUMERIC_TYPES = {"long", "int", "integer", "double", "float", "short", "byte", "scaled_float", "numeric"}
 _FRAME_PKG = re.compile(r"\bat ((?:[a-z][\w]*\.){2,})[A-Z$][\w$]*")
 _FRAMEWORK = (
@@ -244,3 +252,141 @@ async def detect(app: App, gl: Graylog, range: str = "24h") -> dict[str, Any]:
             "level": details(levels),
         },
     }
+
+
+async def _error_code_failure(s: Scope, source: Workload) -> dict[str, str]:
+    """A business failure class for a source whose error-code field marks failed requests the status or ok rule
+    misses. Only a field named after an error or failure, and only when most lines have none: a code on every line
+    also means success. The proposal is reviewed, and the card shows what the query matched."""
+    from graylog_mcp.workloads import failure_classes
+
+    code = source.fields.get("code")
+    if not code or not any(word in code.lower() for word in ("error", "failure")):
+        return {}
+    q = and_queries(source.query)
+    coded = await s.gl.count(and_queries(q, f"_exists_:{escape_field(code)}"), s.tr, s.streams)
+    if not coded or coded > MAX_ERROR_SHARE * await s.gl.count(q, s.tr, s.streams):
+        return {}
+    query = f"_exists_:{escape_field(code)}"
+    if rule := failure_classes(source).get("technical"):
+        query = f"{query} AND NOT {rule}"
+    return {"business": query} if await s.gl.count(and_queries(q, query), s.tr, s.streams) else {}
+
+
+async def detect_operations(app: App, gl: Graylog, range: str = "24h") -> dict[str, Any]:
+    """Conservative, per-log-type candidates. Detection always saves a pending proposal."""
+    from graylog_mcp.config import workload_dict
+    from graylog_mcp.configuration import config_path, propose
+    from graylog_mcp.explorer import gate, open_scope
+    from graylog_mcp.tools import ToolInputError, phrase
+    from graylog_mcp.workloads import validate_numeric_role, validate_source
+
+    before = config_path(app).read_text(encoding="utf-8")
+    s = await open_scope(app, gl.cfg.name, "*", None, range, None, None)
+    names = await gl.field_names()
+    discriminator = next((f for f in ("log_type", "logType", "event_type", "eventType") if f in names), None)
+    selectors = ["*"]
+    if discriminator:
+        result = await s.aggregate("*", [discriminator], 20, [COUNT])
+        # a value the redactor masks is left out: the selector is written to the configuration as it is
+        selectors = [
+            f"{escape_field(discriminator)}:{phrase(r.keys[0])}"
+            for r in result.rows
+            if r.keys[0] is not None and app.redactor.text(str(r.keys[0])) == str(r.keys[0])
+        ]
+    candidates = [
+        "function_name",
+        *CANDIDATES["endpoint_fields"],
+        "url",
+        "consumer",
+        "consumer_name",
+        "queue",
+        "topic",
+        "workflow",
+    ]
+    sources, evidence = [], []
+    async with gate(gl):
+        for selector in selectors:
+            for operation in dict.fromkeys(candidates):
+                if operation not in names:
+                    continue
+                query = and_queries(selector, f"_exists_:{escape_field(operation)}")
+                if not await gl.count(query, s.tr, s.streams):
+                    continue
+                fields = {"operation": operation}
+                roles = {
+                    "service": CANDIDATES["service_fields"],
+                    "method": ["method", "http_method", "httpMethod"],
+                    "latency": [*CANDIDATES["latency_fields"], "execution_time"],
+                    "status": CANDIDATES["status_fields"],
+                    "ok": ["ok", "success", "successful"],
+                    "code": CANDIDATES["code_fields"],
+                    "parent": ["request_uri", "request_path", "path"],
+                }
+                kind = (
+                    "function"
+                    if operation == "function_name"
+                    else "consumer"
+                    if operation in ("consumer", "consumer_name", "queue", "topic")
+                    else "workflow"
+                    if operation == "workflow"
+                    else "api"
+                )
+                for role, options in roles.items():
+                    if (role == "parent" and kind != "function") or (role == "ok" and "status" in fields):
+                        continue
+                    for field in options:
+                        if (
+                            field in names
+                            and field != operation
+                            and await gl.count(and_queries(query, f"_exists_:{escape_field(field)}"), s.tr, s.streams)
+                        ):
+                            fields[role] = field
+                            break
+                w = Workload(
+                    f"{kind} · {selector if selector != '*' else operation}",
+                    kind,
+                    query,
+                    fields,
+                    "s" if fields.get("latency") == "request_time" else "ms",
+                    kind == "api",
+                )
+                for role in ("latency", "status"):
+                    if role in fields:
+                        try:
+                            await validate_numeric_role(s, w, role)
+                        except (ToolInputError, GraylogError):
+                            fields.pop(role)
+                try:
+                    if failure := await _error_code_failure(s, w):
+                        w = replace(w, failure=failure)
+                    verified = await validate_source(s, w)
+                except (ToolInputError, GraylogError):
+                    # A failed candidate must not suppress other log types or alternative fields.
+                    continue
+                if verified["status"] == "needs_extractor":
+                    continue  # detection proposes only what can be approved
+                sources.append(workload_dict(w))
+                evidence.append(verified)
+                # One API path field per log type; function/consumer sources still get their own selector.
+                if discriminator:
+                    break
+                if len(sources) >= 10:
+                    break
+    if not sources:
+        return {
+            "instance": gl.cfg.name,
+            "sources": [],
+            "hint": "No structured operation field found. Workflow "
+            "steps in message text need a Graylog extractor or pipeline; this server never writes one.",
+        }
+    # Keep separately stored function logs even when a path candidate was found first.
+    return propose(
+        app,
+        gl.cfg.name,
+        "workloads",
+        sources,
+        {"validation": evidence, "range": range, "heuristic": True},
+        before,
+        author="detect CLI",
+    )

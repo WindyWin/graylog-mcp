@@ -29,6 +29,7 @@ dependencies = [
     "httpx>=0.27,<1",
     # zoneinfo has no system tz database on Windows
     "tzdata>=2024.1; sys_platform == 'win32'",
+    "tomlkit>=0.13,<1",
 ]
 
 [project.urls]
