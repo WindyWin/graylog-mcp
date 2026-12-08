@@ -144,7 +144,7 @@ async def test_status_offers_undo_only_for_the_approval_that_left_the_config_as_
 async def test_a_link_broken_by_changing_its_target_is_not_carried_over(tmp_path, monkeypatch):
     linked = {**GATEWAY, "links": [{"to": "orders", "by": "route", "to_field": "request_uri"}]}
     app = make_app(tmp_path, monkeypatch, traffic("5.2.4"), [linked, ORDERS])
-    elsewhere = {**ORDERS, "query": 'log_type:"billing"', "fields": {"operation": "action"}, "failure": {}}
+    elsewhere = {**ORDERS, "query": 'log_type:"ledger"', "fields": {"operation": "action"}, "failure": {}}
     with pytest.raises(ToolInputError, match="'request_uri' is absent"):
         await propose(app, [linked, elsewhere])
 
@@ -168,18 +168,18 @@ async def test_check_says_what_no_longer_fits_the_logs(tmp_path, monkeypatch):
     coded = {**GATEWAY, "fields": {**GATEWAY["fields"], "code": "error_code"}}
     legacy = {**ORDERS, "name": "legacy", "query": 'log_type:"gone"'}
     linked = {**ORDERS, "links": [TRACE]}
-    billing = {"name": "billing", "kind": "api", "query": 'log_type:"billing"', "fields": {"operation": "action"}}
+    ledger = {"name": "ledger", "kind": "api", "query": 'log_type:"ledger"', "fields": {"operation": "action"}}
     for message in fake.messages:
         if message.get("log_type") == "gateway":
             message["error_code"] = "ORDER_LOCKED"
-    app = make_app(tmp_path, monkeypatch, fake, [coded, linked, legacy, billing])
+    app = make_app(tmp_path, monkeypatch, fake, [coded, linked, legacy, ledger])
     await watch(app, ["p95 > 1s"])
     # The service renames its latency field, no request is rejected any more and the ids stop being passed on.
     for message in fake.messages:
         if message.get("log_type") == "in-service":
             message["took_ms"] = message.pop("took")
             message["result"] = "OK"
-        if message.get("log_type") == "billing":
+        if message.get("log_type") == "ledger":
             message["trace_id"] = "fake-trace-unrelated"
 
     result = await configuration.configure(app, action="check")
@@ -191,7 +191,7 @@ async def test_check_says_what_no_longer_fits_the_logs(tmp_path, monkeypatch):
     assert orders["state"] == "broken"
     assert orders["problems"] == ["latency field 'took' is on none of its messages"]
     assert "failure.business matched nothing in this window" in orders["warnings"]
-    assert "link to 'billing': none of 4 sampled trace ids found there" in orders["warnings"]
+    assert "link to 'ledger': none of 4 sampled trace ids found there" in orders["warnings"]
     assert (gone["state"], gone["problems"]) == ("broken", ["the query matches no messages"])
     assert charged["state"] == "ok"
     assert result["monitors"] == []

@@ -314,7 +314,7 @@ async def test_detection_leaves_out_a_log_type_the_redactor_masks(setup):
     for i in range(3):
         _add(fake, seconds_ago=40 + i, log_type="ops@example.com", url="/api/private", duration_ms=5)
     result = await detect.detect_operations(app, app.gl(None))
-    assert result["payload"] and not any("example.com" in w["query"] for w in result["payload"])
+    assert result["payload"] and not any("ops@" in w["query"] for w in result["payload"])
 
 
 async def test_detection_counts_in_the_streams_it_validates_in(setup, monkeypatch):
