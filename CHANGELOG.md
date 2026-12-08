@@ -6,6 +6,18 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- The Operations window offers 6 hours and 7 days besides 15 minutes, 1 hour and 24 hours. A window longer than a day
+  (7 days there and on the Overview) is shown blurred until the reader agrees to load it, after a warning that it reads
+  far more logs and loads the Graylog cluster; such a window has no trend against the period before.
+
+### Changed
+- The Overview reads Graylog only while it is shown: every screen is mounted, so opening any page used to load its log
+  volume and service breakdown. Coming back within a minute keeps the answers shown.
+- The logs drawer loads the next lines as the list is scrolled down (up to 500 lines, then a button), and its line
+  count says when long lines are read a few per page. The Operations table shows the rows it has already read as it is
+  scrolled, and no longer reads "20 of 20" next to the button that reads more from Graylog.
+
 ## [0.6.0] - 2026-12-08
 
 ### Added

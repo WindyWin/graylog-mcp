@@ -29,7 +29,7 @@ import {
     trendHeading,
     windowName,
 } from "../operations";
-import { Icon, num } from "./UI";
+import { Icon, num, useAutoLoad } from "./UI";
 import { TrendChange, TrendSpark } from "./Trend";
 import { MethodText } from "./MethodText";
 
@@ -246,6 +246,12 @@ export function OperationTable({
     });
     const rendered = sections.reduce((n, s) => n + s.rows.length, 0),
         unrendered = openRows - rendered;
+    // Rows already read are shown as the table is scrolled down; reading more from Graylog reruns every search of the
+    // listing, so that stays a button
+    const foot = useRef<HTMLDivElement>(null);
+    useAutoLoad(foot, unrendered > 0, () =>
+        setShown((n) => n + OPERATION_PAGE),
+    );
     const toggle = (key: string) =>
         setFolded((f) =>
             f.includes(key) ? f.filter((k) => k !== key) : [...f, key],
@@ -536,11 +542,13 @@ export function OperationTable({
                     })}
                 </table>
             </div>
-            <div class="op-foot">
+            <div class="op-foot" ref={foot}>
                 <span class="muted small" aria-live="polite">
-                    {matching.length
-                        ? `Showing ${rendered} of ${matching.length} operations`
-                        : ""}
+                    {!matching.length
+                        ? ""
+                        : more && unrendered <= 0
+                          ? `Showing the ${rendered} busiest operations`
+                          : `Showing ${rendered} of ${matching.length} operations`}
                 </span>
                 {unrendered > 0 ? (
                     <button
@@ -558,7 +566,7 @@ export function OperationTable({
                                 more();
                             }}
                         >
-                            Load more operations
+                            Load up to {OPERATION_PAGE} more
                         </button>
                     )
                 )}

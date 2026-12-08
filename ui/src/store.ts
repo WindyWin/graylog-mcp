@@ -26,6 +26,7 @@ export const context = computed(
 );
 
 import { api, errorText, storage } from "./api";
+import { heavyAllowed } from "./heavy";
 import type {
     Usage,
     LogStats,
@@ -351,7 +352,13 @@ export async function loadDashboard(force = true) {
                 }),
         );
     }
-    if ((force || statsKey !== r) && instances.value.length) {
+    // Seven days of every environment's logs wait for the reader to agree (heavy.ts)
+    if (!heavyAllowed("overview", r)) {
+        ++statsSeq;
+        statsKey = "";
+        stats.value = null;
+        setLoadError("stats");
+    } else if ((force || statsKey !== r) && instances.value.length) {
         const seq = ++statsSeq;
         statsKey = r;
         stats.value = null;

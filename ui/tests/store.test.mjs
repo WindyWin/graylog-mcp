@@ -9,7 +9,7 @@ import { stripTypeScriptTypes } from "node:module";
 
 // Load the real TypeScript modules in Node; shared state must require no browser globals.
 const output = await mkdtemp(join(tmpdir(), "graylog-admin-store-"));
-for (const name of ["store", "api", "router"]) {
+for (const name of ["store", "api", "router", "heavy"]) {
     const source = await readFile(
         new URL(`../src/${name}.ts`, import.meta.url),
         "utf8",
@@ -19,6 +19,7 @@ for (const name of ["store", "api", "router"]) {
         .replaceAll('"./store"', '"./store.mjs"')
         .replaceAll('"./api"', '"./api.mjs"')
         .replaceAll('"./router"', '"./router.mjs"')
+        .replaceAll('"./heavy"', '"./heavy.mjs"')
         .replaceAll(
             '"@preact/signals"',
             JSON.stringify(import.meta.resolve("@preact/signals")),
@@ -26,6 +27,7 @@ for (const name of ["store", "api", "router"]) {
     await writeFile(join(output, `${name}.mjs`), javascript);
 }
 const store = await import(pathToFileURL(join(output, "store.mjs")).href);
+const heavy = await import(pathToFileURL(join(output, "heavy.mjs")).href);
 const originalFetch = globalThis.fetch;
 after(async () => {
     globalThis.fetch = originalFetch;
@@ -134,4 +136,24 @@ test("a slow response from the previous range cannot replace the current dashboa
     pending[0].resolve(Response.json({ range_hours: 24 }));
     await first;
     assert.equal(store.usage.value.range_hours, 168);
+});
+
+test("seven days of logs load on the Overview only once the reader agrees", async () => {
+    const paths = [];
+    store.state.value = {
+        instances: [{ name: "acme/prod", group: "acme", environment: "prod" }],
+    };
+    globalThis.fetch = async (url) => {
+        paths.push(url);
+        return Response.json({ range: "7d", environments: [] });
+    };
+    store.range.value = "7d";
+    await store.loadDashboard();
+    assert.deepEqual(paths, ["/admin/api/usage?range=7d&source=mcp"]);
+    assert.equal(store.stats.value, null);
+    heavy.allowHeavy("overview", "7d");
+    await store.loadDashboard();
+    assert.ok(paths.includes("/admin/api/logstats?range=7d"));
+    // 24 hours never waits
+    assert.equal(heavy.heavyAllowed("overview", "24h"), true);
 });

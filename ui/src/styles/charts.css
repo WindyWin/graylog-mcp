@@ -35,3 +35,10 @@
 /* Motion draws these in: bars grow from the axis, a horizontal bar from its left edge */
 .chart .bar { transform-box: fill-box; transform-origin: 50% 100%; }
 .hb .track > span { transform-origin: left; }
+/* A window longer than a day, not loaded until the reader agrees (HeavyGate): its content blurred behind a question */
+.heavy-gate { position: relative; display: grid; margin-bottom: var(--space-xl); }
+.heavy-gate > * { grid-area: 1 / 1; }
+.heavy-blur { display: grid; gap: var(--space-lg); filter: blur(3px); opacity: 0.55; pointer-events: none; user-select: none; }
+.heavy-blur .skeleton { animation: none; }
+.heavy-ask { align-self: center; justify-self: center; display: grid; justify-items: center; gap: var(--space-md); max-width: 46ch; padding: var(--space-lg) var(--space-xl); text-align: center; border-radius: var(--radius-control); background: var(--color-paper); border: 1px solid var(--color-rule); box-shadow: var(--shadow-card); }
+.heavy-ask p { margin: 0; }

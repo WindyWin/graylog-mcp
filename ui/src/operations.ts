@@ -3,6 +3,7 @@ import { api } from "./api";
 import { currentEnv, instances, navigate } from "./store";
 import { pathOf, registerScreen, setAddress } from "./router";
 import type { LogsView } from "./scripts/types";
+import { windowMinutes } from "./heavy";
 
 // The log lines of one operation over the window its figures cover. The failure switch reads the source's own
 // failure rule, the one its error count used, never the instance's error level: a gateway logs every status at info.
@@ -257,6 +258,14 @@ export interface OperationAnswer {
     }[];
 }
 export const operationStatuses = signal<Record<string, OperationStatus>>({});
+// The windows the Operations screen offers; one longer than a day asks before it loads (heavy.ts)
+export const OPERATION_WINDOWS: [string, string][] = [
+    ["15m", "15 minutes"],
+    ["1h", "1 hour"],
+    ["6h", "6 hours"],
+    ["24h", "24 hours"],
+    ["7d", "7 days"],
+];
 export const operationPick = signal({
     instance: "",
     service: "",
@@ -454,7 +463,7 @@ registerScreen("operations", {
             parent: r.query.get("parent") || "",
             method: r.query.get("method") || "",
             source: r.query.get("source") || "",
-            range: ["15m", "1h", "24h"].includes(r.query.get("range") || "")
+            range: OPERATION_WINDOWS.some(([w]) => w === r.query.get("range"))
                 ? r.query.get("range")!
                 : "1h",
             sort: (["err", "p95"].includes(r.query.get("sort") || "")
@@ -1547,14 +1556,7 @@ export function operationLines(
         part.rows.map((row) => ({ source: part.source, kind: part.kind, row })),
     );
 }
-// Length of a window such as "15m", "1h", "24h" or "7d" in minutes; 0 for anything else
-export function windowMinutes(range: string) {
-    const match = /^(\d+)([mhd])$/.exec(range);
-    return match
-        ? Number(match[1]) *
-              { m: 1, h: 60, d: 1440 }[match[2] as "m" | "h" | "d"]
-        : 0;
-}
+export { windowMinutes };
 // "last hour", "last 15 minutes", "last 7 days" for a window such as "1h", "15m" or "7d"
 export function windowName(range: string) {
     const match = /^(\d+)([mhd])$/.exec(range);

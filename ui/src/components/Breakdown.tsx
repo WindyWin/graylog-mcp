@@ -9,12 +9,14 @@ import {
     breakdownPick,
     breakdownRefresh,
     breakdownTarget,
+    currentPage,
 } from "../store";
 import type { Breakdown as BreakdownData } from "../scripts/types";
 import { levelOf, openLogs, phrase } from "../logs";
 import { growBars } from "../scripts/motion";
 import { Skeleton, num, short } from "./UI";
 import { showOperations, trendHeading, windowName } from "../operations";
+import { heavyAllowed, trendFor } from "../heavy";
 import { TrendChange, TrendSpark } from "./Trend";
 const pct = (v: number | null | undefined) =>
     v == null ? "" : `${v < 10 ? v.toFixed(1) : Math.round(v)}%`;
@@ -38,28 +40,34 @@ export function Breakdown() {
         refresh = breakdownRefresh.value,
         ref = useRef<HTMLElement>(null),
         b = breakdown.value;
+    const allowed = heavyAllowed("overview", r),
+        home = currentPage.value === "home",
+        // The answer asked for last, and when it came (0 while it is on its way)
+        asked = useRef({ key: "", at: 0 });
+    // Every page is mounted: the breakdown is read only while the Overview is shown. Leaving the page does not drop an
+    // answer on its way, and coming back within a minute keeps the one shown.
     useEffect(() => {
-        let live = true;
+        if (!home) return;
+        const key = `${name}|${r}|${refresh}|${allowed}`,
+            last = asked.current;
+        if (last.key === key && (!last.at || Date.now() - last.at < 60_000))
+            return;
+        asked.current = { key, at: 0 };
         breakdown.value = null;
-        if (name)
-            void api<BreakdownData>(
-                `/api/breakdown?instance=${encodeURIComponent(name)}&range=${r}&trend=1`,
-            )
-                .then((v) => {
-                    if (live) breakdown.value = v;
-                })
-                .catch((e) => {
-                    if (live)
-                        breakdown.value = {
-                            instance: name,
-                            range: r,
-                            error: errorText(e),
-                        };
-                });
-        return () => {
-            live = false;
+        if (!name || !allowed) return;
+        const settle = (v: BreakdownData) => {
+            if (asked.current.key !== key) return;
+            asked.current = { key, at: Date.now() };
+            breakdown.value = v;
         };
-    }, [name, r, refresh]);
+        void api<BreakdownData>(
+            `/api/breakdown?instance=${encodeURIComponent(name)}&range=${r}${trendFor(r) ? "&trend=1" : ""}`,
+        )
+            .then(settle)
+            .catch((e) =>
+                settle({ instance: name, range: r, error: errorText(e) }),
+            );
+    }, [name, r, refresh, allowed, home]);
     useLayoutEffect(() => {
         if (b && ref.current) growBars(ref.current);
     }, [b]);
@@ -132,7 +140,7 @@ export function Breakdown() {
             id="bd"
             aria-labelledby="bdTitle"
             ref={ref}
-            hidden={!name}
+            hidden={!name || !allowed}
         >
             <div class="bd-head">
                 <h2 id="bdTitle">
