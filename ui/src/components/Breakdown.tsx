@@ -14,6 +14,8 @@ import type { Breakdown as BreakdownData } from "../scripts/types";
 import { levelOf, openLogs, phrase } from "../logs";
 import { growBars } from "../scripts/motion";
 import { Skeleton, num, short } from "./UI";
+import { showOperations, trendHeading, windowName } from "../operations";
+import { TrendChange, TrendSpark } from "./Trend";
 const pct = (v: number | null | undefined) =>
     v == null ? "" : `${v < 10 ? v.toFixed(1) : Math.round(v)}%`;
 const lastPart = (v: string) =>
@@ -41,7 +43,7 @@ export function Breakdown() {
         breakdown.value = null;
         if (name)
             void api<BreakdownData>(
-                `/api/breakdown?instance=${encodeURIComponent(name)}&range=${r}`,
+                `/api/breakdown?instance=${encodeURIComponent(name)}&range=${r}&trend=1`,
             )
                 .then((v) => {
                     if (live) breakdown.value = v;
@@ -192,6 +194,8 @@ export function Breakdown() {
                                 grouped by{" "}
                                 <span class="mono">{b.service_field}</span> ·
                                 pick one to read its logs
+                                {b.trend &&
+                                    ` · trend over the ${windowName(r)}, change ${trendHeading(b.trend)}`}
                             </>
                         ) : !b ? (
                             "pick a service to read its logs"
@@ -227,7 +231,7 @@ export function Breakdown() {
                             for this environment on the Log fields screen.
                         </div>
                     ) : (
-                        <div class="svcs">
+                        <div class={`svcs${b.trend ? " with-trend" : ""}`}>
                             {svcs.map((s) => (
                                 <div class="svc">
                                     <button
@@ -277,6 +281,32 @@ export function Breakdown() {
                                         <b>{num(s.count)}</b>
                                         <small>{pct(s.pct)}</small>
                                     </span>
+                                    {b.trend && (
+                                        <>
+                                            <TrendSpark
+                                                trend={s.trend}
+                                                meta={b.trend}
+                                                range={r}
+                                            />
+                                            <TrendChange
+                                                trend={s.trend}
+                                                count={s.count}
+                                                meta={b.trend}
+                                            />
+                                        </>
+                                    )}
+                                    <button
+                                        class="btn sm"
+                                        aria-label={`Operations of ${s.value}`}
+                                        onClick={() =>
+                                            showOperations(
+                                                name!,
+                                                String(s.value),
+                                            )
+                                        }
+                                    >
+                                        Operations
+                                    </button>
                                     {s.errors ? (
                                         <button
                                             class="svc-err"

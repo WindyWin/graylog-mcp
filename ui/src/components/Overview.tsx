@@ -26,9 +26,18 @@ import {
     navigate,
     breakdownRefresh,
     breakdownTarget,
+    setEnv,
 } from "../store";
 import { finishSetup, setupStep, setupSteps, setupUpdate } from "../setup";
 import { Breakdown } from "./Breakdown";
+import { OverviewCards } from "./OverviewCards";
+import {
+    monitorStateLabel,
+    monitorTarget,
+    operationStatuses,
+    showOperation,
+    STALE_SECONDS,
+} from "../operations";
 import { openLogs } from "../logs";
 import { countTo, REDUCED } from "../scripts/motion";
 import {
@@ -184,6 +193,36 @@ function attentionItems(): Attn[] {
                 action: "See in Activity",
                 run: openProblems,
             });
+    }
+    for (const data of Object.values(operationStatuses.value)) {
+        if (!instances.value.some((e) => e.name === data.instance)) continue;
+        if (currentEnv.value && currentEnv.value !== data.instance) continue;
+        for (const monitor of data.states) {
+            if (
+                monitor.state === "ok" &&
+                Date.now() / 1000 - monitor.checked_at <= STALE_SECONDS
+            )
+                continue;
+            items.push({
+                id: `monitor:${data.instance}:${monitor.operation}`,
+                kind: monitor.state === "breached" ? "fail" : "warn",
+                subject: monitor.operation,
+                why: monitorStateLabel(monitor),
+                small: data.instance,
+                action: "Open",
+                run: () => {
+                    // The operation's detail page; a key that cannot be read as a route opens the watchlist
+                    const watched = data.monitors.find(
+                            (m) => m.operation === monitor.operation,
+                        ),
+                        target =
+                            watched && monitorTarget(watched, data.workloads);
+                    if (target) return showOperation(data.instance, target);
+                    setEnv(data.instance);
+                    return navigate("watchlist");
+                },
+            });
+        }
     }
     return items.sort(
         (a, b) => Number(b.kind === "fail") - Number(a.kind === "fail"),
@@ -848,6 +887,7 @@ export function Overview() {
                     )}
                 </div>
             </div>
+            <OverviewCards />
             <Breakdown />
             <div class="dgrid even">
                 <div class="card">

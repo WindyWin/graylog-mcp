@@ -20,6 +20,12 @@ All notable changes to this project are documented here. The format follows
 - `configure(action="check")` says which approved sources and monitors no longer fit the logs, and which error codes no
   failure rule counts. A new proposal keeps what it did not change: masked values are put back, one that would stop an
   approved monitor is refused, and an unchanged source that stopped logging does not block a change to another.
+- Admin page for operations: **Operations** (one line per operation, grouped by service, with req/min, errors, p95, a
+  trend and the change against yesterday), a page per operation (latency and traffic over time, status mix, error codes,
+  functions, callers and callees, and the log lines behind the errors), **Watchlist** (monitor states, an editor and a
+  test on the last 24 hours) and **Operation sources** (review proposals as readable cards, approve, undo, check the
+  configuration, and copy a prompt for your agent). The Overview shows breaching monitors and the slowest and most
+  failing operations.
 - `aggregate` with `kind="extract"` (the operation `extract_values`) reads numbers and words out of the log text:
   `patterns` such as `took=<ms>ms` (plain text, not regex), p50/p95/p99 of numbers, top words, per `group_by` group,
   with the ids in paths replaced. One call reads up to `[limits] max_extract_lines` (10,000) lines, each redacted

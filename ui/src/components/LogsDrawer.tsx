@@ -11,6 +11,7 @@ import {
     phrase,
 } from "../logs";
 import { openInLogs } from "../explorer-store";
+import { windowName } from "../operations";
 import { messageMarkdown } from "../markdown";
 import type { Fields, LogLine } from "../scripts/types";
 import { revealRows } from "../scripts/motion";
@@ -26,7 +27,11 @@ interface SearchResult {
 function searchArgs(v: LogsView, narrow: string, offset = 0) {
     const parts = [
             v.query !== "*" ? v.query : "",
-            v.errorsOnly && v.errorQuery ? v.errorQuery : "",
+            v.errorsOnly
+                ? (v.errorClass && v.failureQueries?.[v.errorClass]) ||
+                  v.errorQuery ||
+                  ""
+                : "",
             narrow.trim(),
         ].filter(Boolean),
         query =
@@ -336,7 +341,7 @@ export function LogsDrawer() {
             ? view.when ||
               (view.from
                   ? `${new Date(view.from).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit" })} to ${new Date(view.to!).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit" })}`
-                  : `last ${view.range === "7d" ? "7 days" : "24 hours"}`)
+                  : windowName(view.range || "24h"))
             : "";
     const effective = view ? searchArgs(view, narrow).query : "",
         fix = result?.suggestions?.[0];
@@ -380,10 +385,15 @@ export function LogsDrawer() {
                     value={view?.instance || ""}
                     onChange={(e) => {
                         if (view)
+                            // An operation's failure rules are of this environment: another one
+                            // is searched by its own error level
                             logsView.value = {
                                 ...view,
                                 ...logsBase(e.currentTarget.value),
                                 instance: e.currentTarget.value,
+                                failures: false,
+                                failureQueries: undefined,
+                                errorClass: undefined,
                             };
                     }}
                 >
@@ -393,16 +403,42 @@ export function LogsDrawer() {
                 </select>
                 {view?.errorQuery && (
                     <Segment
-                        label="Levels"
-                        options={[
-                            ["all", "Every level"],
-                            ["err", "Errors only"],
-                        ]}
-                        value={view.errorsOnly ? "err" : "all"}
+                        label={view.failures ? "Failures" : "Levels"}
+                        options={
+                            view.failures
+                                ? [
+                                      ["all", "Every request"],
+                                      ["err", "Failures only"],
+                                      ...Object.keys(
+                                          view.failureQueries || {},
+                                      ).map(
+                                          (name) =>
+                                              [
+                                                  `class:${name}`,
+                                                  name[0].toUpperCase() +
+                                                      name.slice(1),
+                                              ] as [string, string],
+                                      ),
+                                  ]
+                                : [
+                                      ["all", "Every level"],
+                                      ["err", "Errors only"],
+                                  ]
+                        }
+                        value={
+                            !view.errorsOnly
+                                ? "all"
+                                : view.errorClass
+                                  ? `class:${view.errorClass}`
+                                  : "err"
+                        }
                         onChange={(v) => {
                             logsView.value = {
                                 ...view,
-                                errorsOnly: v === "err",
+                                errorsOnly: v !== "all",
+                                errorClass: v.startsWith("class:")
+                                    ? v.slice(6)
+                                    : undefined,
                             };
                         }}
                     />

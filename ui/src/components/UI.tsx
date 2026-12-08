@@ -34,7 +34,8 @@ export type IconName =
     | "moon"
     | "search"
     | "db"
-    | "lines";
+    | "lines"
+    | "pin";
 export function Icon({
     name = "page",
     small = false,
@@ -123,6 +124,12 @@ export function Icon({
         lines: (
             <svg class="i" viewBox="0 0 24 24" aria-hidden="true">
                 <path d="M4 6h16M4 12h10M4 18h13" />
+            </svg>
+        ),
+        pin: (
+            <svg class="i" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M12 17v5" />
+                <path d="M9 3h6l-1 6 4 4H6l4-4-1-6z" />
             </svg>
         ),
     };

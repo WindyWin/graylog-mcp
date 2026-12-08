@@ -38,6 +38,7 @@ import { token } from "../api";
 import { Icon, modKey, AsyncButton } from "./UI";
 import { Settings } from "./Settings";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { MonitorDialog } from "./MonitorDialog";
 import { Toasts } from "./Toasts";
 
 function EnvPicker() {
@@ -326,6 +327,21 @@ export function Shell({
                 <path d="M4 6h16M4 12h10M4 18h13" />
             </svg>
         ),
+        operations: (
+            <svg class="i" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M4 5h6v5H4zM14 14h6v5h-6zM7 10v7h7M10 7h7v7" />
+            </svg>
+        ),
+        sources: (
+            <svg class="i" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M4 6h16M4 12h16M4 18h16M8 4v4M16 10v4M10 16v4" />
+            </svg>
+        ),
+        watchlist: (
+            <svg class="i" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M3 12h4l3-7 4 14 3-7h4" />
+            </svg>
+        ),
         envs: (
             <svg class="i" viewBox="0 0 24 24" aria-hidden="true">
                 <rect x="3" y="4" width="18" height="6" rx="1.5" />
@@ -421,11 +437,14 @@ export function Shell({
                             usage.value?.totals.errors,
                         )}
                         {nav("logs", "Logs", "lines")}
+                        {nav("operations", "Operations", "lines")}
+                        {nav("watchlist", "Watchlist", "bolt")}
                     </div>
                     <div class="navgroup">
                         <div class="glabel">Configure</div>
                         {nav("envs", "Environments", "db", failing.value)}
                         {nav("fields", "Log fields", "edit")}
+                        {nav("sources", "Operation sources", "edit")}
                         {nav("redaction", "Redaction", "key")}
                         {nav("providers", "Providers", "page")}
                     </div>
@@ -672,6 +691,7 @@ export function Shell({
                     </span>
                 </AsyncButton>
             </div>
+            <MonitorDialog />
             <ConfirmDialog />
             <Toasts />
         </>
