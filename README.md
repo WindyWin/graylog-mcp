@@ -1305,35 +1305,101 @@ scans the code and workflows; Dependabot keeps dependencies and actions current.
 
 ## Operations and watchlist
 
-An *operation source* says how one log type names its requests: a query and which field holds the service, operation,
-method, latency and status. A *monitor* watches one operation. Both are proposed by an agent (or by
-`detect --operations`) and take effect only after you approve them.
+The **Operations** page breaks an environment down by service, operation (API or consumer), and function. Each log
+type has its own source query and field mapping. With no sources configured, the Overview still stops at services.
+The existing Logs dashboard remains available with its field defaults.
 
-Ask a locally connected agent to explore an environment and propose sources. It uses `describe`, `aggregate` and
-`search_logs`, then `configure(action="propose_operations", sources=[...], evidence=[...], instance=...)`. The server
-checks matching messages, field coverage within that log type and numeric latency and status. Approve in chat
-(`configure(action="approve", id=...)`); `reject`, `status` and `undo` work the same way, and undo refuses to overwrite
-later edits. A server other machines reach (OAuth, a host that is not loopback, or `http.allowed_hosts`) does not offer
-the `configure` tool. A source without a latency field is `partial` (traffic
-and errors only); one whose operation is only in the message text is `needs_extractor` and cannot be approved until a
-Graylog extractor or pipeline rule sets the field, which graylog-mcp never does itself.
+Ask a locally connected agent to explore an environment and propose operation sources. A server other machines reach (OAuth,
+a host that is not loopback, or `http.allowed_hosts`) does not offer the `configure` tool. On **Operation sources**, choose the environment and click **Copy setup prompt**, then
+paste it into your connected agent chat. The empty Operations page offers the same prompt for its current scope.
+Return to Operation sources to review and approve the proposal. The agent uses `describe`, `aggregate`, and
+`search_logs`, then `configure(action="propose_operations", sources=[...], evidence=[...], steps=[...], instance=...)`.
+`steps` lists the read-only calls that led to the proposal (`{tool, arguments, result}`, at most 30, redacted and cut
+to 200 characters each); the proposal card shows them under "What the agent did". The server checks matching messages,
+field coverage within that log type, numeric latency/status, and a normalized route preview.
+Nothing changes until you approve the proposal in chat or on **Operation sources**. The page supports reject,
+history and undo; undo refuses to overwrite intervening edits. Approval preserves comments and formatting outside
+the changed settings. For environments defined in an include file, it adds an override in the main file using the
+same table layout; the include file is left intact. Proposals replace the complete source list for one
+instance. The manual JSON editor uses the same validation and approval path.
+
+A source can be usable in part. Without a `latency` field it validates as `partial` (traffic and errors only, no
+latency) and approves as usual. When the operation is only in the message text, it validates as `needs_extractor`: the
+result names the fields a Graylog extractor or pipeline rule should set, and graylog-mcp never writes one. Such a source
+can be proposed and is shown with a "needs an extractor" badge, but approving its proposal is refused (the button is
+disabled with the reason); propose again without it, or once the extractor exists and the source maps the new field.
+
+### What counts as a failure
+
+By default a request failed when its `status` is 5xx, or its `ok` field is false. Many failures never show there: a
+domain exception answered with HTTP 200, a refused state change, a result code. A source can say what a failure is
+in its project with `failure`, a table of at most four named Lucene queries:
+
+```toml
+failure.business = 'result:"REJECTED" OR error_code:"ORDER_CLOSED"'
+failure.technical = 'status_code:[500 TO 599] OR level:<=3'   # optional: replaces the status or ok rule
+```
+
+err %, the `err` monitor rule and the backtest count every class once. With more than one class, the operation page
+and the proposal card show each, and the error codes of an operation say which class they failed in. "Open in Logs"
+on an operation or a function searches the same queries ("Failures only", or one class), so the lines it shows are
+the ones that were counted. The proposal reports how many lines each query matched, with one sample; a class that
+matched nothing is not refused. The agent asks what a failure means before proposing; `detect --operations` suggests
+a `business` class only when an error-code field appears on a minority of a log type's lines.
+
+### Linked layers
+
+When one request is logged at several layers (a gateway, the service behind it, what that service calls), a source can
+say what it calls with `links`, and the operation page shows a **Path** block: who calls this operation, what it calls,
+each with its requests, failures and p95, and a button that opens the trace of the newest failed request.
+
+```toml
+[[groups.acme.environments.prod.workloads]]
+name = "Gateway"
+# ... query and fields as below
+links = [{ to = "Services", by = "route", service_from = "backend", service_to = "application" }]
+
+[[groups.acme.environments.prod.workloads]]
+name = "Services"
+# ...
+links = [{ to = "Billing", by = "trace" }]
+```
+
+`by = "route"` joins on the normalized route and needs no trace id. It compares the two operation fields unless
+`from_field` or `to_field` names another field holding the shared path; `service_from` and `service_to` keep equal
+routes of other services out. A method mapped on both sides must match too. `by = "trace"` follows the trace ids of at
+most 50 recent requests of the operation (the environment's `trace_fields`), so its figures are a sample and show
+calls per request; it finds nothing when the services do not pass the id on. A source has at most three links, neither
+end can be a function source, and a proposal reports how many sampled routes or trace ids each link found.
+
+### Keeping sources up to date
+
+Logs and rules change after the sources are approved. **Check configuration** on Operation sources, or
+`configure(action="check")`, searches the last 24 hours and says per source what no longer fits (no messages, a mapped
+field that is gone or no longer numeric, a field on under half the lines, a failure class or link that matched nothing)
+and which monitors need attention. For a source with a `code` field it lists the codes on requests no failure rule
+counts: that is where a new business failure shows first, though many codes are not failures. The check changes
+nothing, and nothing runs it on its own.
+
+**Ask the agent…** then copies an update prompt: check first, ask what changed, propose only that. A new proposal
+keeps what it did not change:
+
+- a masked value read from `status` and sent back keeps the real one; a mask that stands for nothing approved is
+  refused;
+- a source sent unchanged is carried over, marked "not checked", even when it no longer validates;
+- a source list that would stop an approved monitor (the source renamed or removed, its service, method or a needed
+  field dropped) is refused and names the monitor.
+
+Without a model, run:
 
 ```bash
 graylog-mcp detect --operations --instance acme/prod --range 24h
 graylog-mcp skill install    # the graylog-setup skill: exploration and approval guidance for Claude Code
 ```
 
-**Failures.** By default a request failed when its `status` is 5xx or its `ok` field is false. A source can add its own
-classes with `failure`, at most four named Lucene queries, such as
-`failure.business = 'result:"REJECTED"'`; a `technical` class replaces the default rule.
-
-**Links.** A source can say what it calls: `links = [{ to = "Services", by = "route" }]` joins on the normalized route,
-`by = "trace"` follows the trace ids of at most 50 recent requests, so its figures are a sample.
-
-**Keeping them up to date.** `configure(action="check")` searches the last 24 hours and says which sources and monitors
-no longer fit the logs, and which error codes no failure rule counts. It changes nothing. A new proposal keeps what it
-did not change: masked values are put back, one that would stop an approved monitor is refused, and an unchanged source
-that stopped logging is carried over as not checked.
+`detect --operations` saves a pending proposal, never auto-applies it (`--apply` is refused). A writable config file
+is required for proposals. Workflow steps that exist only in message text need a Graylog-side extractor or pipeline;
+this server never installs one.
 
 Approved sources and monitors live in the instance config (or a group's environment table):
 
@@ -1376,22 +1442,30 @@ Route normalization removes the host,
 query string and fragment, and replaces numeric/UUID path segments with `{id}`/`{uuid}`. Counts and percentiles come
 from Graylog aggregations. The breakdown first groups up to top × 5 raw values (at most 500), then recomputes each
 displayed template's percentiles over its selected raw values. Error and slow counts are batched across all selected
-identities. With 20 templates and three slow thresholds this takes
-25 aggregations per source, rather than separate count requests per template. The answer labels capped coverage; narrow the service
+identities, using the same helper as the Logs dashboard. With 20 templates and three slow thresholds this takes
+25 aggregations per source, rather than separate count requests per template. The page labels capped coverage; narrow the service
 or window when this happens. Function rows show count, p95 and total execution time. A source without a service
 field joins functions by parent route only, with that limitation shown.
 
-Ask the agent for `configure(action="propose_monitor", operation=..., rules=..., source="Gateway", window="10m",
-baseline="1d", instance=...)`. Omit `source` only when the operation is unambiguous. Edits and removals (rules=[]) also
-stay pending until approved. Rules: `p95 > 1000ms`, `err > 2%`, `traffic < 50%` of seasonal traffic, and
-`new error code`. Each must breach continuously for the `for` window.
+Choose **Watch this** on an operation's page or ask the agent for `configure(action="propose_monitor", operation=..., rules=...,
+source="Gateway", window="10m", baseline="1d", instance=...)`. Omit `source` only when the operation is unambiguous;
+the proposal saves the resolved source name. Older monitors without a source can resolve against seasonal windows
+when current traffic is zero. Monitor edits and removals (rules=[]) also stay pending until approved.
+The Watchlist supports `p95 > 1000ms`, `err > 2%`, `traffic < 50%` of seasonal traffic, and `new error code`.
+Status-based error rules count HTTP 5xx; 4xx are excluded. A boolean `ok` field uses false/0 for error rates. A
+source's `failure` queries are counted as well (see "What counts as a failure").
+Each rule must breach continuously for its `for` window; any sustained rule makes the monitor breached.
+
+The monitor dialog can test the rules before they are proposed: a backtest judges the last 24 hours in the same
+five-minute windows as the live check and says when the monitor would have fired (the first 20 periods are listed).
+It reads date histograms, not one search per window, and stops after two minutes.
 
 The admin server checks approved monitors every five minutes over the latest five minutes, sharing the explorer's
 per-instance gate. Work time is deducted from the check interval, monitors run concurrently under that gate, and a
 check including its queue wait has a four-minute deadline. A timeout is shown as unknown. New-code baselines use
 one aggregation per window. Each seasonal baseline is the median of three matching windows, one day or one week apart;
 retention gaps are excluded. Missing metrics or a missing traffic baseline are **unknown**. Interrupted checks reset
-the duration timer; old results are marked stale.
+the duration timer; old results are marked stale on the page. Overview and Needs attention read the saved state.
 `scan` includes a high-severity `monitors` group by default; `scan(rules=["monitors"])` checks only the watchlist.
 `min_severity` applies to these findings. Scans never write or advance live duration state; only the periodic checker
 does. If the disk config is temporarily invalid or its connections change, scans retain their loaded operation

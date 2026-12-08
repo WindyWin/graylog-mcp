@@ -56,6 +56,7 @@ import {
     plural,
     whenShort,
 } from "./UI";
+import { MethodText } from "./MethodText";
 
 const toolAbbr = (t: string) =>
     t
@@ -319,7 +320,8 @@ function Requests({ c }: { c: Call }) {
                                 class="mono truncate"
                                 title={`${x.method || ""} ${x.path || ""}${x.query ? `\n${x.query}` : ""}`}
                             >
-                                {x.method || ""} {x.path || ""}
+                                <MethodText text={x.method || ""} />{" "}
+                                {x.path || ""}
                             </span>
                             <span class="wfbar">
                                 <span

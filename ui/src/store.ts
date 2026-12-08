@@ -142,6 +142,18 @@ export const pages = {
         "Logs",
         "Request logs per API, traces and messages, read from Graylog with the same redaction",
     ],
+    operations: [
+        "Operations",
+        "Services, request operations and the functions behind them",
+    ],
+    sources: [
+        "Operation sources",
+        "Review source proposals, coverage and configuration history",
+    ],
+    watchlist: [
+        "Watchlist",
+        "Approved operation monitors and their sustained breaches",
+    ],
     envs: [
         "Environments",
         "Graylog per environment, grouped by system, and the repositories each system serves",

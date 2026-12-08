@@ -1,3 +1,4 @@
+import type { RowTrend, TrendMeta } from "../operations";
 // What the admin API (src/graylog_mcp/admin/app.py) returns. Keep these in step with it.
 
 export type Json =
@@ -366,7 +367,9 @@ export interface Breakdown {
     error_query?: string;
     service_field?: string;
     total?: number;
-    services?: (TopValue & { errors: number })[];
+    // trend only with trend=1, and null for a service whose value could not be searched
+    services?: (TopValue & { errors: number; trend?: RowTrend | null })[];
+    trend?: TrendMeta;
     levels?: TopValue[];
     errors_total?: number;
     error_field?: string | null;
@@ -392,6 +395,11 @@ export interface LogsView {
     when?: string;
     errorQuery?: string;
     errorsOnly?: boolean;
+    // Opened from an operation: errorQuery is its source's failure rule, so the switch reads "Failures", and each
+    // class of that rule can be read on its own (errorClass picks one; unset: every failure).
+    failureQueries?: Record<string, string>;
+    errorClass?: string;
+    failures?: boolean;
     column?: string;
 }
 
