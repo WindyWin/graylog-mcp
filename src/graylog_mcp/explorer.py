@@ -10,16 +10,18 @@ from __future__ import annotations
 
 import asyncio
 import weakref
+from datetime import timedelta
 from typing import Any
 
 from graylog_mcp.backends import Graylog
 from graylog_mcp.backends.base import COUNT, AggResult, MessageQuery, Metric
-from graylog_mcp.timerange import TimeRange, choose_interval, parse_graylog_ts, resolve_range
+from graylog_mcp.timerange import TimeRange, choose_interval, floor_to, parse_graylog_ts, resolve_range
 from graylog_mcp.tools import App, ToolInputError, and_queries, error_queries, escape_field, phrase
 
 MAX_LIMIT = 500
 MAX_WINDOW = 10_000  # offset + limit: OpenSearch's index.max_result_window by default
 MAX_TOP = 100
+TREND_CONFIDENCE = 0.99  # a change against the earlier window below this is as likely chance, as for scan rules
 PARALLEL_PER_INSTANCE = 2  # explorer requests at once; the instance's max_concurrency still caps Graylog requests
 PERCENTILES = (50, 95, 99)
 
@@ -164,6 +166,109 @@ async def nothing() -> None:
     return None
 
 
+async def grouped_counts(
+    s: Scope, query: str, fields: list[str], limit: int, clauses: list[str | None]
+) -> list[dict[tuple[str, ...], int] | None]:
+    """One aggregation per condition over all selected identities, shared by both breakdowns."""
+    found = await asyncio.gather(
+        *(
+            s.aggregate(and_queries(query, clause), fields, limit, [COUNT]) if clause else nothing()
+            for clause in clauses
+        )
+    )
+    return [
+        {tuple(str(k) for k in r.keys): int(r.values.get(COUNT.name) or 0) for r in result.split_missing()[0]}
+        if result is not None
+        else None
+        for result in found
+    ]
+
+
+class Trend:
+    """The requests of some values over the window in equal buckets, and over the same window a day earlier (the
+    window just before it when the window is longer than a day), both counted per raw value. Only whole buckets are
+    plotted: the first and the last of a window rarely are, and a part of a bucket would draw as a drop."""
+
+    def __init__(
+        self, tr: TimeRange, interval_s: int, against: str, series: dict[tuple[str, ...], dict[int, int]],
+        before: dict[tuple[str, ...], int],
+    ):  # fmt: skip
+        self.interval_s, self.against, self.series, self.before = interval_s, against, series, before
+        self.first = int(floor_to(tr.start, interval_s).timestamp())
+        self.lo = 0 if self.first >= tr.start.timestamp() else 1
+        self.hi = int((tr.end.timestamp() - self.first) // interval_s)
+        self.buckets = max(0, self.hi - self.lo)
+
+    def meta(self) -> dict[str, Any]:
+        return {"interval_s": self.interval_s, "against": self.against}
+
+    def row(self, identities: list[tuple[str, ...]], count: int, earlier: int | None = None) -> dict[str, Any] | None:
+        """Requests per whole bucket (zeros included), the requests of the earlier window (``earlier``, else summed over
+        ``identities``), the change in percent (``None`` without any earlier request) and whether it is more than
+        chance (``significant``: scan's test for two rates, both windows being the same length). ``None`` for values the
+        histogram did not see although they have requests: they were masked by the redactor, so the search could not
+        match them."""
+        found = [i for i in identities if i in self.series]
+        if count and not found:
+            return None
+        spark = [0] * self.buckets
+        for identity in found:
+            for t, n in self.series[identity].items():
+                if 0 <= (index := (t // 1000 - self.first) // self.interval_s - self.lo) < self.buckets:
+                    spark[index] += n
+        if earlier is None:
+            earlier = sum(self.before.get(i, 0) for i in identities)
+        change = round(100 * (count - earlier) / earlier, 1) if earlier else None
+        from graylog_mcp.scan import binom_sf
+
+        # Under equal rates each of the requests falls in either window with equal chance; two sided.
+        significant = 2 * binom_sf(max(count, earlier), count + earlier, 0.5) <= 1 - TREND_CONFIDENCE
+        return {"spark": spark, "before": earlier, "change_pct": change, "significant": significant}
+
+
+async def trend_counts(
+    s: Scope, query: str, fields: list[str], limit: int, baseline_query: str | None = None, baseline_limit: int = 0
+) -> Trend | None:
+    """Two searches however many values and buckets: a date histogram of ``query`` split by ``fields`` (``limit``
+    values per bucket) and the count by ``fields`` of ``baseline_query`` (default ``query``; ``baseline_limit``
+    values) over the baseline of scan, the window shifted back a day. The baseline has its own query for values that
+    are not the same raw value in both periods, such as routes with an id. ``None`` when Graylog could only count a
+    sample."""
+    from graylog_mcp.scan import Baseline
+
+    interval, secs = choose_interval(s.tr)
+    day = timedelta(days=1)
+    shift = day if s.tr.end - s.tr.start <= day else s.tr.end - s.tr.start
+    earlier = Baseline.build(s.tr, timedelta(), shift, 1).periods[0]
+    every, before = await asyncio.gather(
+        s.gl.histogram_by(query, s.tr, s.streams, interval, fields, limit, [COUNT]),
+        s.gl.aggregate(baseline_query or query, earlier, s.streams, fields, baseline_limit or limit, [COUNT]),
+    )
+    if every.sampled is not None or before.sampled is not None:
+        return None
+    series: dict[tuple[str, ...], dict[int, int]] = {}
+    for row in every.rows:
+        if len(row.keys) == len(fields) + 1 and None not in row.keys and (t := epoch_ms(row.keys[0])) is not None:
+            series.setdefault(tuple(str(k) for k in row.keys[1:]), {})[t] = int(row.values.get(COUNT.name) or 0)
+    counts = {tuple(str(k) for k in r.keys): int(r.values.get(COUNT.name) or 0) for r in before.split_missing()[0]}
+    return Trend(s.tr, secs, "yesterday" if shift == day else "previous period", series, counts)
+
+
+async def service_trends(
+    app: App, instance: str | None, field: str, services: dict[str, int], range: str
+) -> dict[str, Any] | None:
+    """The trend of the services the breakdown lists, given as ``{value as shown: requests}`` (a redacted value
+    cannot be looked up and has no trend): ``{interval_s, against, rows: {value: {spark, before, change_pct}}}``."""
+    if not services or app.redactor.is_sensitive_field(field):
+        return None
+    s = await open_scope(app, instance, "", None, range, None, None)
+    async with gate(s.gl):
+        trend = await trend_counts(s, s.where(any_of(field, list(services))), [field], len(services))
+    if trend is None:
+        return None
+    return {**trend.meta(), "rows": {value: trend.row([(value,)], count) for value, count in services.items()}}
+
+
 async def _statuses(s: Scope) -> dict[str, int] | None:
     if not s.status:
         return None
@@ -204,14 +309,11 @@ async def _endpoints(s: Scope, top: int) -> dict[str, Any] | None:
     shown = any_of(s.endpoint, names)
     slow = [(t, f"{escape_field(s.latency)}:>={t / s.latency_scale:g}") for t in s.gl.cfg.slow_ms] if s.latency else []
     queries = [s.business, s.technical, *(clause for _, clause in slow)]
-    found = await asyncio.gather(*(
-        s.aggregate(s.where(clause, shown), [s.endpoint], len(names), [COUNT]) if clause else nothing()
-        for clause in queries
-    ))  # fmt: skip
-    business, technical, *slow_counts = [_counts(r) if r else {} for r in found]
+    found = await grouped_counts(s, s.where(shown), [s.endpoint], len(names), queries)
+    business, technical, *slow_counts = [{k[0]: n for k, n in (counts or {}).items()} for counts in found]
     out = []
     for r in rows:
-        key, count = r.keys[0], int(r.values.get(COUNT.name) or 0)
+        key, count = str(r.keys[0]), int(r.values.get(COUNT.name) or 0)
         errors = business.get(key, 0) + technical.get(key, 0)
         item: dict[str, Any] = {
             "endpoint": s.redact(s.endpoint, key),

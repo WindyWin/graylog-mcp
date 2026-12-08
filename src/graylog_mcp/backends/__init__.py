@@ -450,11 +450,19 @@ class Graylog:
             return result
         raise last or GraylogError(f"no aggregation API is available on instance '{self.cfg.name}'")
 
-    async def histogram(self, query: str, tr: TimeRange, streams: tuple[str, ...], interval: str) -> AggResult:
+    async def histogram(
+        self,
+        query: str,
+        tr: TimeRange,
+        streams: tuple[str, ...],
+        interval: str,
+        metrics: list[Metric] | None = None,
+    ) -> AggResult:
+        """Date histogram of one search: the count per bucket, or these metrics (percentiles too) per bucket."""
         await self.ensure()
         try:
             return await self._within_clauses(
-                query, lambda q: self._backends["views"].histogram(q, tr, streams, interval)
+                query, lambda q: self._backends["views"].histogram(q, tr, streams, interval, metrics)
             )
         except GraylogError as exc:
             await self._explain(exc, query, tr, streams)
@@ -466,11 +474,12 @@ class Graylog:
         tr: TimeRange,
         streams: tuple[str, ...],
         interval: str,
-        field: str,
+        field: str | list[str],
         limit: int,
         metrics: list[Metric],
     ) -> AggResult:
-        """Date histogram split by the values of one field (rows keyed [bucket, value])."""
+        """Date histogram split by the values of one field, or of several together (rows keyed [bucket, value, ...]);
+        ``limit`` is the number of values kept per bucket."""
         await self.ensure()
         try:
             return await self._within_clauses(

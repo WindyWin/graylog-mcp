@@ -429,6 +429,9 @@ async def scan(
     samples: bool = True,
     instance: str | None = None,
 ) -> dict[str, Any]:
+    from graylog_mcp.configuration import refresh
+
+    refresh(app, strict=False)
     gl = app.gl(instance)
     tr = _range(gl, range, from_time, to_time, "1h")
     if baseline and baseline_shift:
@@ -441,8 +444,23 @@ async def scan(
     except ValueError as exc:
         raise ToolInputError(str(exc)) from None
     default_baseline = Baseline.build(tr, length, shift, baseline_periods)
-    selected, left_out = select_rules(app, gl, rules, checks, min_severity)
-    if not selected:
+    if min_severity not in RANK:
+        raise ToolInputError(f"min_severity must be one of {', '.join(SEVERITIES)}")
+    include_monitors = bool(gl.cfg.monitors) and (
+        (not rules and not checks) or bool(rules and any(r in ("monitors", "*", "all") for r in rules))
+    )
+    monitors_below_severity = include_monitors and RANK["high"] > RANK[min_severity]
+    if monitors_below_severity:
+        include_monitors = False
+    selected_rules = [r for r in rules if r != "monitors"] if rules else rules
+    selected: list[ScanRule]
+    if rules and not selected_rules and not checks:
+        selected, left_out = [], 0
+    else:
+        selected, left_out = select_rules(app, gl, selected_rules, checks, min_severity)
+    if monitors_below_severity:
+        left_out += len(gl.cfg.monitors)
+    if not selected and not include_monitors and not monitors_below_severity:
         raise ToolInputError(
             "no rule to run here: check rules/min_severity, or the rules' 'instances' (describe(what='scan_rules'))"
         )
@@ -466,6 +484,34 @@ async def scan(
         results = await asyncio.gather(*(guarded(r) for r in selected))
     finally:
         counter.close()
+    monitor_states = []
+    if include_monitors:
+        from graylog_mcp.monitors import check_instance
+
+        monitor_states = await check_instance(
+            app,
+            gl.cfg.name,
+            query=query,
+            streams=",".join(streams or []),
+            to_time=to_time,
+            persist=False,
+        )
+        for state in monitor_states:
+            fired = state["state"] == "breached"
+            result = {
+                "rule": f"monitor: {state['operation']}",
+                "group": "monitors",
+                "severity": "high",
+                "count": state.get("count", 0),
+                "trend": "steady",
+                "query": state.get("query", ""),
+                "fired": fired,
+                "why": [r["rule"] for r in state["checks"] if r["state"] == "breached"],
+            }
+            if state["state"] == "unknown":
+                result["skipped"] = "Monitor data unavailable; see monitors checks"
+                result.pop("fired")
+            results.append(result)
     focus = next((r["_focus"] for r in results if r.get("_focus")), None)
     for r in results:
         r.pop("_focus", None)
@@ -512,6 +558,8 @@ async def scan(
     budget.take(out)
     out["findings"] = budget.fit(findings)
     out["quiet"] = budget.fit(quiet)
+    if include_monitors:
+        out["monitors"] = budget.fit(monitor_states)
     if skipped:
         out["skipped"] = budget.fit(skipped)
     out["truncated"] = budget.truncated

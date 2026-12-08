@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from graylog_mcp.toolspecs.configuration import CONFIGURE
 from graylog_mcp.toolspecs.discovery import DESCRIBE, RUN_PRESET
 from graylog_mcp.toolspecs.investigate import ASK, COMPARE_PERIODS, ROOT_CAUSE, TRACE_REQUEST
 from graylog_mcp.toolspecs.scanning import SCAN
@@ -20,4 +21,5 @@ TOOLS: tuple[ToolSpec, ...] = (
     ASK,
     DESCRIBE,
     RUN_PRESET,
+    CONFIGURE,
 )

@@ -136,6 +136,9 @@ async def run_recorded(
     """Run ``op`` and record it; returns the result and its JSON text. With ``refused``, record the refusal
     instead of running it. Exceptions propagate unchanged: each caller turns them into its own error."""
     identity = ctx.identity()
+    from graylog_mcp.configuration import AUTHOR
+
+    author_token = AUTHOR.set(f"{identity.get('client', 'agent')} / {identity['conversation']}")
     started = time.monotonic()
     sent, spans = [0], SpanLog()
     sent_token, spans_token = requests_sent.set(sent), spans_recorded.set(spans)
@@ -174,6 +177,7 @@ async def run_recorded(
             op.name, app, kwargs, result, error, started, len(text), sent[0],
             identity=identity, status=status, spans=spans, text=text,
         )  # fmt: skip
+        AUTHOR.reset(author_token)
         requests_sent.reset(sent_token)
         spans_recorded.reset(spans_token)
         narrowed_queries.reset(narrowed_token)

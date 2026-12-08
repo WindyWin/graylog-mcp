@@ -736,7 +736,7 @@
     {
       "name": "scan",
       "title": "Scan",
-      "description": "Health scan in one call: runs every scan rule (crashes, resource exhaustion, error spikes, new error types, 5xx, timeouts/connectivity, database, auth failures, plus the rules in the config) concurrently with exact counts against a baseline, and returns only what fired, most severe first, with the query, top groups and a sample. Start here for 'is anything wrong?', 'scan for errors', 'check X'. For a specific need pass rules (names/tags) or checks (ad hoc rules).",
+      "description": "Health scan in one call: runs every scan rule (crashes, resource exhaustion, error spikes, new error types, 5xx, timeouts/connectivity, database, auth failures, plus the rules in the config) concurrently with exact counts against a baseline, and returns only what fired, most severe first, with the query, top groups and a sample. Start here for 'is anything wrong?', 'scan for errors', 'check X'. Includes approved operation monitors as the monitors group; rules=['monitors'] checks just the watchlist. For a specific need pass rules (names/tags) or checks (ad hoc rules).",
       "input_schema": {
         "properties": {
           "range": {
@@ -1223,6 +1223,154 @@
         "destructive_hint": false,
         "idempotent_hint": true,
         "open_world_hint": true
+      }
+    },
+    {
+      "name": "configure",
+      "title": "Configure operations",
+      "description": "Propose local operation sources/monitors; pending until approved. status shows active/pending/history; check tests approved ones against the logs. Local clients only. Call approve ONLY after explicit user approval. undo refuses if config changed since approval. A proposed source validates as ready, partial (no latency) or needs_extractor (operation only in message text); approving a proposal with the latter is refused. Monitor rules=[] proposes removal; window sustains breaches, baseline=1d|7d is seasonal. Never writes Graylog.",
+      "input_schema": {
+        "properties": {
+          "action": {
+            "default": "status",
+            "enum": [
+              "status",
+              "check",
+              "propose_operations",
+              "propose_monitor",
+              "approve",
+              "reject",
+              "undo"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "instance": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Instance from describe, e.g. 'payment/prod'; the default when omitted",
+            "title": "Instance"
+          },
+          "sources": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Complete replacement sources: name, kind, query, fields {operation, service?, method?, latency?, status?|ok?, code?, parent?, child?, parent_function?}, latency_unit=ms|s, normalize, failure? {class: Lucene query} for failures the status misses, e.g. {business: 'result:REJECTED'}, links? [{to: source it calls, by: route|trace, route only: from_field?, to_field?, service_from? + service_to?}]",
+            "title": "Sources"
+          },
+          "operation": {
+            "default": "",
+            "description": "service + method + normalized operation",
+            "title": "Operation",
+            "type": "string"
+          },
+          "source": {
+            "default": "",
+            "description": "Approved source name; omitted only when unambiguous",
+            "title": "Source",
+            "type": "string"
+          },
+          "rules": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Monitor rules: p95 > 1000ms, err > 2%, traffic < 50%, new error code",
+            "title": "Rules"
+          },
+          "window": {
+            "default": "10m",
+            "title": "Window",
+            "type": "string"
+          },
+          "baseline": {
+            "default": "1d",
+            "enum": [
+              "1d",
+              "7d"
+            ],
+            "title": "Baseline",
+            "type": "string"
+          },
+          "evidence": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Per-source coverage and redacted samples",
+            "title": "Evidence"
+          },
+          "steps": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Read-only calls that led here, up to 30: {tool, arguments, result}, one short line each",
+            "title": "Steps"
+          },
+          "id": {
+            "default": "",
+            "title": "Id",
+            "type": "string"
+          },
+          "range": {
+            "default": "24h",
+            "title": "Range",
+            "type": "string"
+          }
+        },
+        "title": "configureArguments",
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Configure operations",
+        "read_only_hint": false,
+        "destructive_hint": false,
+        "idempotent_hint": false,
+        "open_world_hint": false
       }
     }
   ],

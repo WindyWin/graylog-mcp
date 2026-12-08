@@ -68,6 +68,7 @@ SCAN = ToolSpec(
     "types, 5xx, timeouts/connectivity, database, auth failures, plus the rules in the config) concurrently "
     "with exact counts against a baseline, and returns only what fired, most severe first, with the query, "
     "top groups and a sample. Start here for 'is anything wrong?', 'scan for errors', 'check X'. "
+    "Includes approved operation monitors as the monitors group; rules=['monitors'] checks just the watchlist. "
     "For a specific need pass rules (names/tags) or checks (ad hoc rules).",
     ScanArgs,
     single("scan"),

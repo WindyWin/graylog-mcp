@@ -15,7 +15,7 @@ import os
 import re
 import tomllib
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse, urlsplit
@@ -70,7 +70,9 @@ DEFAULT_VERSION_FIELDS = [
     "commit",
     "image_tag",
 ]
-DEFAULT_LATENCY_FIELDS = ["took_ms", "duration_ms", "elapsed_ms", "latency_ms", "response_time_ms", "request_time"]
+DEFAULT_LATENCY_FIELDS = [
+    "took_ms", "duration_ms", "elapsed_ms", "latency_ms", "response_time_ms", "request_time",
+]  # fmt: skip
 # The log explorer's API table: a route template first, since a path with ids in it splits one API into many.
 DEFAULT_ENDPOINT_FIELDS = ["route", "http_route", "path", "request_path", "uri", "url_path", "endpoint"]
 DEFAULT_STATUS_FIELDS = ["http_status", "status_code", "response_status", "status"]
@@ -134,6 +136,218 @@ class StacktraceConfig:
 
 
 @dataclass(frozen=True)
+class Link:
+    """How a source joins the layer below it: ``to`` names that source. ``by = "route"`` matches the route in
+    ``from_field`` (this source's lines; its operation field when empty) with ``to_field`` (the other's; likewise),
+    and the services in ``service_from`` and ``service_to`` when both are given. ``by = "trace"`` follows the
+    instance's trace fields."""
+
+    to: str
+    by: str
+    from_field: str = ""
+    to_field: str = ""
+    service_from: str = ""
+    service_to: str = ""
+
+
+ROUTE_LINK_KEYS = ("from_field", "to_field", "service_from", "service_to")
+MAX_LINKS = 3
+
+
+@dataclass(frozen=True)
+class Workload:
+    name: str
+    kind: str
+    query: str
+    fields: dict[str, str]
+    latency_unit: str = "ms"
+    normalize: bool = False
+    # What a failed request is here, by class ("technical", "business"): a Lucene query each. Empty: status 5xx or ok
+    # false, as before. A "technical" class falls back to that rule when the source maps status or ok.
+    failure: dict[str, str] = field(default_factory=dict)
+    links: tuple[Link, ...] = ()
+
+
+def workload_dict(w: Workload) -> dict[str, Any]:
+    """A source as the config writes it: without an empty failure table or links, so older sources keep their
+    hashes."""
+    out = asdict(w)
+    if not out["failure"]:
+        del out["failure"]
+    if w.links:
+        out["links"] = [{k: v for k, v in link.items() if v} for link in out["links"]]
+    else:
+        del out["links"]
+    return out
+
+
+def _parse_links(data: Any, where: str) -> tuple[Link, ...]:
+    if not isinstance(data, list) or len(data) > MAX_LINKS or not all(isinstance(x, dict) for x in data):
+        raise ConfigError(
+            f'{where}.links: expected at most {MAX_LINKS} tables such as {{ to = "other-source", by = "route" }}'
+        )
+    out = []
+    for item in data:
+        _check_keys(f"{where}.links", item, {"to", "by", *ROUTE_LINK_KEYS})
+        if item.get("by") not in ("route", "trace"):
+            raise ConfigError(f"{where}.links.by: expected route or trace")
+        for key, value in item.items():
+            if not isinstance(value, str) or not value.strip() or len(value) > 200:
+                raise ConfigError(f"{where}.links.{key}: expected a nonempty string (at most 200 characters)")
+        if not item.get("to"):
+            raise ConfigError(f"{where}.links.to: name the source this one calls")
+        if item["by"] == "trace" and any(k in item for k in ROUTE_LINK_KEYS):
+            raise ConfigError(f"{where}.links: {', '.join(ROUTE_LINK_KEYS)} belong to a route link")
+        if ("service_from" in item) != ("service_to" in item):
+            raise ConfigError(f"{where}.links: service_from and service_to go together")
+        out.append(Link(**item))
+    return tuple(out)
+
+
+def _check_links(workloads: list[Workload], where: str) -> None:
+    kinds = {w.name: w.kind for w in workloads}
+    for w in workloads:
+        for link in w.links:
+            if link.to == w.name or link.to not in kinds:
+                raise ConfigError(f"{where}.links: {w.name!r} links to {link.to!r}, which is not another source")
+            if "function" in (w.kind, kinds[link.to]):
+                raise ConfigError(
+                    f"{where}.links: {w.name!r} → {link.to!r}: links join operation sources; functions are listed "
+                    "under their operation already"
+                )
+
+
+MAX_FAILURE_CLASSES = 4
+
+
+@dataclass(frozen=True)
+class Monitor:
+    operation: str
+    rules: tuple[str, ...]
+    window: str = "10m"
+    baseline: str = "1d"
+    source: str = ""
+
+
+def parse_workloads(data: Any, where: str = "workloads") -> tuple[Workload, ...]:
+    if not isinstance(data, list) or len(data) > 30:
+        raise ConfigError(f"{where}: expected at most 30 operation sources")
+    out = []
+    names: set[str] = set()
+    roles = {"service", "operation", "method", "latency", "status", "ok", "code", "parent", "child", "parent_function"}
+    for item in data:
+        if not isinstance(item, dict):
+            raise ConfigError(f"{where}: each source must be a table")
+        _check_keys(where, item, {"name", "kind", "query", "fields", "latency_unit", "normalize", "failure", "links"})
+        for key in ("name", "query"):
+            if not isinstance(item.get(key), str) or not item[key].strip() or len(item[key]) > 4000:
+                raise ConfigError(f"{where}.{key}: expected a nonempty string (at most 4000 characters)")
+        if item["name"] in names:
+            raise ConfigError(f"{where}: duplicate source name {item['name']!r}")
+        names.add(item["name"])
+        if item.get("kind") not in ("api", "consumer", "function", "workflow"):
+            raise ConfigError(f"{where}.kind: expected api, consumer, function or workflow")
+        fields = item.get("fields")
+        if not isinstance(fields, dict) or not fields.get("operation"):
+            raise ConfigError(f"{where}.fields: an operation field is required")
+        _check_keys(f"{where}.fields", fields, roles)
+        if any(not isinstance(v, str) or not v.strip() or len(v) > 200 for v in fields.values()):
+            raise ConfigError(f"{where}.fields: expected nonempty field names (at most 200 characters)")
+        if "status" in fields and "ok" in fields:
+            raise ConfigError(f"{where}.fields: use status or ok")
+        if "parent_function" in fields:
+            function_field = fields.get("child") or (fields["operation"] if item["kind"] == "function" else None)
+            if not function_field:
+                raise ConfigError(
+                    f"{where}.fields: parent_function names the calling function, so the source must be a "
+                    "function source (kind function, or a child field)"
+                )
+            if fields["parent_function"] == function_field:
+                raise ConfigError(f"{where}.fields: parent_function must be another field than the function field")
+        unit = item.get("latency_unit", "ms")
+        if unit not in ("ms", "s"):
+            raise ConfigError(f"{where}.latency_unit: expected ms or s")
+        normalize = item.get("normalize", False)
+        if not isinstance(normalize, bool):
+            raise ConfigError(f"{where}.normalize: expected true or false")
+        failure = item.get("failure", {})
+        if not isinstance(failure, dict) or len(failure) > MAX_FAILURE_CLASSES:
+            raise ConfigError(
+                f"{where}.failure: expected a table of at most {MAX_FAILURE_CLASSES} classes, such as "
+                "failure.business = 'result:\"REJECTED\"'"
+            )
+        for name, query in failure.items():
+            if not re.fullmatch(r"[a-z][a-z0-9_]{0,23}", name):
+                raise ConfigError(f"{where}.failure: class names are lower case words such as technical or business")
+            if not isinstance(query, str) or not query.strip() or len(query) > 4000:
+                raise ConfigError(f"{where}.failure.{name}: expected a nonempty query (at most 4000 characters)")
+        links = _parse_links(item.get("links", []), where)
+        out.append(
+            Workload(item["name"], item["kind"], item["query"], dict(fields), unit, normalize, dict(failure), links)
+        )
+    _check_links(out, where)
+    return tuple(out)
+
+
+def parse_monitor_rule(text: Any) -> tuple[str, float]:
+    if text == "new error code":
+        return "new_code", 0
+    if isinstance(text, str):
+        m = re.fullmatch(r"\s*(p95|err|traffic)\s*([><])\s*(\d+(?:\.\d+)?)\s*(ms|s|%)\s*", text)
+        if m:
+            role, op, number, unit = m.groups()
+            value = float(number)
+            if role == "p95" and op == ">" and unit in ("ms", "s") and value > 0:
+                return role, value * (1000 if unit == "s" else 1)
+            if (
+                role in ("err", "traffic")
+                and unit == "%"
+                and 0 < value <= 100
+                and op == (">" if role == "err" else "<")
+            ):
+                return role, value
+    raise ConfigError("monitor rule: use 'p95 > 1000ms', 'err > 2%', 'traffic < 50%' or 'new error code'")
+
+
+def parse_monitors(data: Any, where: str = "monitors") -> tuple[Monitor, ...]:
+    from graylog_mcp.timerange import parse_duration
+
+    if not isinstance(data, list) or len(data) > 100:
+        raise ConfigError(f"{where}: expected at most 100 monitors")
+    out = []
+    names: set[str] = set()
+    for item in data:
+        if not isinstance(item, dict):
+            raise ConfigError(f"{where}: each monitor must be a table")
+        _check_keys(where, item, {"operation", "rules", "for", "baseline", "source"})
+        operation = item.get("operation")
+        if not isinstance(operation, str) or not operation.strip() or len(operation) > 2000:
+            raise ConfigError(f"{where}.operation: expected an operation key (at most 2000 characters)")
+        if operation in names:
+            raise ConfigError(f"{where}: duplicate operation {operation!r}")
+        names.add(operation)
+        source = item.get("source", "")
+        if not isinstance(source, str) or len(source) > 4000:
+            raise ConfigError(f"{where}.source: expected a source name (at most 4000 characters)")
+        rules = _str_list(f"{where}.rules", item.get("rules"))
+        if not 1 <= len(rules) <= 4 or len(set(rules)) != len(rules):
+            raise ConfigError(f"{where}.rules: expected 1 to 4 distinct rules")
+        for rule in rules:
+            parse_monitor_rule(rule)
+        window, baseline = item.get("for", "10m"), item.get("baseline", "1d")
+        try:
+            seconds = parse_duration(window) if isinstance(window, str) else 0
+        except ValueError as exc:
+            raise ConfigError(f"{where}.for: {exc}") from None
+        if not 60 <= seconds <= 86400:
+            raise ConfigError(f"{where}.for: use a window from 1m to 1d")
+        if baseline not in ("1d", "7d"):
+            raise ConfigError(f"{where}.baseline: expected 1d or 7d")
+        out.append(Monitor(operation, rules, window, baseline, source))
+    return tuple(out)
+
+
+@dataclass(frozen=True)
 class InstanceConfig:
     name: str
     url: str
@@ -174,6 +388,8 @@ class InstanceConfig:
     aliases: tuple[str, ...] = ()  # words of a question that mean this instance, beside its own names
     provider_data: str = "question_and_logs"  # one of PROVIDER_DATA: what ask may hand to a provider here
     remote_access: bool = False  # offered to the clients paired over [http.oauth]
+    workloads: tuple[Workload, ...] = ()
+    monitors: tuple[Monitor, ...] = ()
 
     @property
     def api_base(self) -> str:
@@ -631,6 +847,8 @@ _INSTANCE_KEYS = {
     "aliases",
     "provider_data",
     "remote_access",
+    "workloads",
+    "monitors",
 } | _INVESTIGATION_KEYS
 _SECRET_KEYS = {"token", "password", "auth_token", "secret"}
 _REDACTION_KEYS = {"profile", "packs", "vn_cmnd", "sensitive_fields", "exclude_fields", "allow", "patterns"}
@@ -941,6 +1159,8 @@ def _parse_instance(name: str, data: dict[str, Any], defaults: dict[str, Any]) -
         aliases=aliases,
         provider_data=provider_data,
         remote_access=remote_access,
+        workloads=parse_workloads(data.get("workloads", []), f"{where}.workloads"),
+        monitors=parse_monitors(data.get("monitors", []), f"{where}.monitors"),
         **apis,
     )
 

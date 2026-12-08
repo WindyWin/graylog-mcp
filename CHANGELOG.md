@@ -7,6 +7,19 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- Operations, set up by an agent and approved by you: an *operation source* says how one log type names its requests
+  (query and field roles, with optional route normalization), and the new `configure` tool proposes sources, checks them
+  against the logs and saves them only after approval, with history and a guarded undo. It writes local configuration,
+  never Graylog, and is not offered to remote clients. `detect --operations` suggests candidates, and
+  `graylog-mcp skill install` copies the `graylog-setup` skill that guides an agent through it.
+- Operation monitors (p95, error rate, traffic drop against yesterday or last week, new error code), also proposed and
+  approved. The local admin server checks them every five minutes and `scan` reports the breaches.
+- A source says what a failure is there: `failure.<class>` holds a Lucene query per class, such as `business` for a
+  request refused at HTTP 200. Error rates and monitors count every class.
+- Linked layers: a source can name what it calls (`links`, by route or by trace id).
+- `configure(action="check")` says which approved sources and monitors no longer fit the logs, and which error codes no
+  failure rule counts. A new proposal keeps what it did not change: masked values are put back, one that would stop an
+  approved monitor is refused, and an unchanged source that stopped logging does not block a change to another.
 - `aggregate` with `kind="extract"` (the operation `extract_values`) reads numbers and words out of the log text:
   `patterns` such as `took=<ms>ms` (plain text, not regex), p50/p95/p99 of numbers, top words, per `group_by` group,
   with the ids in paths replaced. One call reads up to `[limits] max_extract_lines` (10,000) lines, each redacted

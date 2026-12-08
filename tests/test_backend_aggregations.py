@@ -7,6 +7,7 @@ from datetime import timedelta
 import pytest
 
 from graylog_mcp.backends.base import COUNT, Metric, normalize_value
+from graylog_mcp.backends.views import build_pivot
 from graylog_mcp.timerange import TimeRange
 from tests.conftest import VERSIONS
 from tests.test_regressions import _add
@@ -82,3 +83,31 @@ def test_a_metric_over_no_values_reads_as_none():
         None, None, None, None, 0, "a"
     ]  # fmt: skip
     assert Metric("percentile", "took_ms", 99.9).name == "percentile(took_ms,99.9)"
+
+
+def test_a_date_histogram_split_by_several_fields_is_one_time_group_and_the_fields_as_the_version_wants_them():
+    modern = build_pivot((5, 2, 4), ["endpoint", "status"], 7, [COUNT], interval="1m")["row_groups"]
+    assert modern == [
+        {"type": "time", "interval": {"type": "timeunit", "timeunit": "1m"}, "fields": ["timestamp"]},
+        {"type": "values", "fields": ["endpoint", "status"], "limit": 7},
+    ]
+    legacy = build_pivot((4, 3, 15), ["endpoint", "status"], 7, [COUNT], interval="1m")["row_groups"]
+    assert legacy == [
+        {"type": "time", "interval": {"type": "timeunit", "timeunit": "1m"}, "field": "timestamp"},
+        {"type": "values", "field": "endpoint", "limit": 7},
+        {"type": "values", "field": "status", "limit": 7},
+    ]
+
+
+@pytest.mark.parametrize("version", VERSIONS)
+async def test_a_histogram_split_by_a_field_list_keys_its_rows_by_bucket_then_each_value(make_app, version):
+    app, fake = make_app(version)
+    _seed(fake)
+    result = await app.gl(None).histogram_by(
+        "source:acme-api", _window(fake), (), "1h", ["endpoint", "status"], 10, [COUNT]
+    )
+    pairs = {tuple(str(k) for k in r.keys[1:]): r.values["count()"] for r in result.rows}
+    assert pairs == {("/pay", "200"): 8, ("/pay", "500"): 2, ("/orders", "200"): 3, ("/orders", "404"): 1}
+    assert all(len(r.keys) == 3 for r in result.rows)
+    single = await app.gl(None).histogram_by("source:acme-api", _window(fake), (), "1h", "endpoint", 10, [COUNT])
+    assert all(len(r.keys) == 2 for r in single.rows)
