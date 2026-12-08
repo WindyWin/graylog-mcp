@@ -32,19 +32,19 @@ ORDERS = {
     },
     "failure": {"business": 'result:"REJECTED"'},
 }
-BILLING = {
-    "name": "billing",
+LEDGER = {
+    "name": "ledger",
     "kind": "api",
-    "query": 'log_type:"billing"',
+    "query": 'log_type:"ledger"',
     "fields": {"service": "application", "operation": "action", "latency": "took", "ok": "success"},
 }
 ROUTE = {"to": "orders", "by": "route", "service_from": "backend", "service_to": "application"}
-TRACE = {"to": "billing", "by": "trace"}
+TRACE = {"to": "ledger", "by": "trace"}
 
 
 def traffic(version: str) -> FakeGraylog:
     """Four paid orders (one rejected, one failed) through a gateway that logs no trace id, then the order service
-    and, for three of them, the billing service, which do."""
+    and, for three of them, the ledger service, which do."""
     fake = FakeGraylog(version)
     fake.messages = []
     for i in range(4):
@@ -55,7 +55,7 @@ def traffic(version: str) -> FakeGraylog:
              took=200 + i, success=i != 3, result="REJECTED" if i == 0 else "OK",
              trace_id=f"fake-trace-{i}")  # fmt: skip
         if i < 3:
-            _add(fake, seconds_ago=98 + i, log_type="billing", application="billing-api", action="charge",
+            _add(fake, seconds_ago=98 + i, log_type="ledger", application="ledger-api", action="charge",
                  took=50 + i, success=i != 1, trace_id=f"fake-trace-{i}")  # fmt: skip
     # Another service with the same route, and another method: neither is on this path.
     _add(fake, seconds_ago=50, log_type="in-service", application="shop-api", request_uri="/orders/1/pay",
@@ -63,7 +63,7 @@ def traffic(version: str) -> FakeGraylog:
     _add(fake, seconds_ago=50, log_type="in-service", application="orders-api", request_uri="/orders/1/pay",
          verb="GET", took=10, success=True)  # fmt: skip
     # A charge no order asked for.
-    _add(fake, seconds_ago=40, log_type="billing", application="billing-api", action="charge", took=9,
+    _add(fake, seconds_ago=40, log_type="ledger", application="ledger-api", action="charge", took=9,
          success=True, trace_id="fake-trace-other")  # fmt: skip
     return fake
 
@@ -78,7 +78,7 @@ def make_app(tmp_path, monkeypatch, fake: FakeGraylog, sources: list[dict]) -> A
     return App.create(configfile.validate(data, source=str(path)), transport=fake.transport)
 
 
-PATH = [{**GATEWAY, "links": [ROUTE]}, {**ORDERS, "links": [TRACE]}, BILLING]
+PATH = [{**GATEWAY, "links": [ROUTE]}, {**ORDERS, "links": [TRACE]}, LEDGER]
 
 
 @pytest.mark.parametrize("version", ["4.3.0", "5.2.4", "7.0.0"])
@@ -116,7 +116,7 @@ async def test_the_service_operation_shows_its_caller_and_the_calls_a_trace_foll
     assert (down["direction"], down["by"], down["source"], down["sampled_traces"]) == (
         "downstream",
         "trace",
-        "billing",
+        "ledger",
         4,
     )
     [charge] = down["rows"]
@@ -223,11 +223,11 @@ def test_links_keep_their_written_shape_and_older_sources_their_hash():
 async def test_a_proposal_with_links_is_written_to_the_config_file_and_read_back(tmp_path, monkeypatch):
     app = make_app(tmp_path, monkeypatch, traffic("5.2.4"), [])
     proposed = await configuration.configure(app, action="propose_operations", sources=PATH, evidence=[{}, {}, {}])
-    gateway, orders, billing = proposed["evidence"]["validation"]
-    # The one route of the gateway is found in the order service; three of its four traces reached billing.
+    gateway, orders, ledger = proposed["evidence"]["validation"]
+    # The one route of the gateway is found in the order service; three of its four traces reached ledger.
     assert gateway["link_matches"] == [{"to": "orders", "by": "route", "sampled": 1, "matched": 1}]
-    assert orders["link_matches"] == [{"to": "billing", "by": "trace", "sampled": 4, "matched": 3}]
-    assert "link_matches" not in billing
+    assert orders["link_matches"] == [{"to": "ledger", "by": "trace", "sampled": 4, "matched": 3}]
+    assert "link_matches" not in ledger
     await configuration.configure(app, action="approve", id=proposed["id"])
 
     written = (tmp_path / "config.toml").read_text()
