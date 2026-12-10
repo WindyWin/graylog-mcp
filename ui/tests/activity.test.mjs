@@ -8,7 +8,7 @@ import { stripTypeScriptTypes } from "node:module";
 
 // The Activity screen's state and address, loaded in Node the way store.test.mjs loads the store.
 const output = await mkdtemp(join(tmpdir(), "graylog-admin-activity-"));
-const modules = ["store", "api", "router", "activity"];
+const modules = ["store", "api", "router", "heavy", "activity"];
 for (const name of modules) {
     const source = await readFile(
         new URL(`../src/${name}.ts`, import.meta.url),

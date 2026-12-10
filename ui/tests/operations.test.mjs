@@ -7,11 +7,11 @@ import { pathToFileURL } from "node:url";
 import { stripTypeScriptTypes } from "node:module";
 
 const output = await mkdtemp(join(tmpdir(), "graylog-operations-ui-"));
-for (const name of ["operations", "store", "api", "router"]) {
+for (const name of ["operations", "store", "api", "router", "heavy"]) {
     let source = stripTypeScriptTypes(
         await readFile(new URL(`../src/${name}.ts`, import.meta.url), "utf8"),
     );
-    for (const dependency of ["operations", "store", "api", "router"])
+    for (const dependency of ["operations", "store", "api", "router", "heavy"])
         source = source.replaceAll(
             `"./${dependency}"`,
             `"./${dependency}.mjs"`,
@@ -59,6 +59,14 @@ test("operation links retain the environment, service, parent, method and window
         query: new URLSearchParams("range=invalid"),
     });
     assert.equal(operations.operationPick.value.range, "1h");
+    for (const range of ["6h", "7d"]) {
+        router.applyRoute({
+            page: "operations",
+            sub: [],
+            query: new URLSearchParams({ range }),
+        });
+        assert.equal(operations.operationPick.value.range, range);
+    }
 });
 
 test("an older status response cannot overwrite a newer approval result", async () => {

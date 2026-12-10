@@ -54,7 +54,10 @@ import {
     sortOperations,
     watchRows,
     watchStatus,
+    OPERATION_WINDOWS,
+    windowName,
 } from "../operations";
+import { heavyAllowed, trendFor } from "../heavy";
 import { ConfigCheckCard } from "./ConfigCheck";
 import { OperationDetail } from "./OperationDetail";
 import {
@@ -67,6 +70,7 @@ import {
     Dialog,
     Page,
     Skeleton,
+    HeavyGate,
     modKey,
     num,
     timeAgo,
@@ -254,6 +258,8 @@ export function Operations() {
         [error, setError] = useState(""),
         [refresh, setRefresh] = useState(0),
         [top, setTop] = useState(OPERATION_PAGE);
+    const gate = `operations:${instance}`,
+        allowed = heavyAllowed(gate, range);
     const listing = `${instance}\n${pick.service}\n${range}`,
         shownListing = useRef("");
     useEffect(() => setTop(OPERATION_PAGE), [listing]);
@@ -281,8 +287,8 @@ export function Operations() {
     useEffect(() => {
         if (currentPage.value !== "operations" || !instance || !state.value)
             return;
-        // The detail page reads its own answers
-        if (pick.parent) return;
+        // The detail page reads its own answers; a window longer than a day waits for the reader to agree
+        if (pick.parent || !allowed) return;
         let live = true;
         // More operations of the same listing replace it in place; anything else starts from a skeleton
         const next = `${listing}\n${refresh}\n${operationsRefresh.value}`;
@@ -293,9 +299,9 @@ export function Operations() {
             instance,
             range,
             level: "operation",
-            trend: "1",
             top: String(top),
         });
+        if (trendFor(range)) params.set("trend", "1");
         if (pick.service) params.set("service", pick.service);
         void api<OperationAnswer>(`/api/explorer?${params}`)
             .then((d) => {
@@ -317,6 +323,7 @@ export function Operations() {
         refresh,
         operationsRefresh.value,
         top,
+        allowed,
     ]);
     return (
         <Page
@@ -343,9 +350,9 @@ export function Operations() {
                                 pickOperation({ range: e.currentTarget.value })
                             }
                         >
-                            <option value="15m">15 minutes</option>
-                            <option value="1h">1 hour</option>
-                            <option value="24h">24 hours</option>
+                            {OPERATION_WINDOWS.map(([value, text]) => (
+                                <option value={value}>{text}</option>
+                            ))}
                         </select>
                     </label>
                     <button
@@ -408,6 +415,17 @@ export function Operations() {
                 <p class="inline-msg">
                     Add an environment to explore operations.
                 </p>
+            ) : !allowed ? (
+                <HeavyGate
+                    what={gate}
+                    range={range}
+                    period={windowName(range)}
+                    where={
+                        pick.parent
+                            ? "This operation's figures"
+                            : "The operations listing"
+                    }
+                />
             ) : pick.parent ? (
                 <OperationDetail
                     instance={instance}

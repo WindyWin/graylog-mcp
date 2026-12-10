@@ -11,7 +11,9 @@ import {
     range,
     setEnv,
     attempt,
+    confirmBox,
 } from "../store";
+import { allowHeavy } from "../heavy";
 import {
     REDUCED,
     movePill,
@@ -460,6 +462,80 @@ export function StateTag({ cls }: { cls: string }) {
 }
 export function Skeleton({ short = false }: { short?: boolean }) {
     return <div class={`skeleton${short ? " short" : ""}`} />;
+}
+// Calls run when the element comes within a screen of view, inside root (the viewport when null), while enabled: one
+// call at a time. The element is watched again once the call has finished, so an element still in view runs it again
+// and a short page fills up on its own.
+export function useAutoLoad(
+    target: { current: Element | null },
+    enabled: boolean,
+    run: () => unknown,
+    root: { current: Element | null } | null = null,
+) {
+    const latest = useRef(run),
+        [round, setRound] = useState(0);
+    latest.current = run;
+    useEffect(() => {
+        const element = target.current;
+        if (!enabled || !element || typeof IntersectionObserver === "undefined")
+            return;
+        const observer = new IntersectionObserver(
+            (entries) => {
+                if (!entries.some((e) => e.isIntersecting)) return;
+                observer.disconnect();
+                void Promise.resolve(latest.current()).finally(() =>
+                    setRound((n) => n + 1),
+                );
+            },
+            { root: root?.current ?? null, rootMargin: "0px 0px 400px 0px" },
+        );
+        observer.observe(element);
+        return () => observer.disconnect();
+    }, [enabled, target.current, round]);
+}
+// What a window longer than a day shows in place of its content until the reader agrees to load it (heavy.ts): a
+// blurred stand-in, and a button that says what loading costs before it loads
+export function HeavyGate({
+    what,
+    range,
+    period,
+    where,
+}: {
+    what: string;
+    range: string;
+    period: string;
+    where: string;
+}) {
+    const load = async () => {
+        if (
+            await confirmBox(
+                `Load the ${period}?`,
+                `${where} reads every log line of the ${period}: on a busy environment that is hundreds of millions ` +
+                    "of lines. It can take a minute and loads the Graylog cluster while it runs, which slows " +
+                    "searches for everyone else. The change against the period before is left out. Prefer 24 hours " +
+                    "or less unless you need the whole period.",
+                `Load the ${period}`,
+            )
+        )
+            allowHeavy(what, range);
+    };
+    return (
+        <div class="heavy-gate">
+            <div class="heavy-blur" aria-hidden="true" inert>
+                <Skeleton />
+                <Skeleton short />
+            </div>
+            <div class="heavy-ask">
+                <p>
+                    <b>The {period} is not loaded yet.</b> It reads far more
+                    logs than 24 hours.
+                </p>
+                <AsyncButton class="btn primary" run={load}>
+                    Load the {period}…
+                </AsyncButton>
+            </div>
+        </div>
+    );
 }
 export function JsonText({ value }: { value: unknown }) {
     return (

@@ -27,6 +27,7 @@ import {
     breakdownRefresh,
     breakdownTarget,
     setEnv,
+    currentPage,
 } from "../store";
 import { finishSetup, setupStep, setupSteps, setupUpdate } from "../setup";
 import { Breakdown } from "./Breakdown";
@@ -39,10 +40,12 @@ import {
     STALE_SECONDS,
 } from "../operations";
 import { openLogs } from "../logs";
+import { heavyAllowed } from "../heavy";
 import { countTo, REDUCED } from "../scripts/motion";
 import {
     AsyncButton,
     ContextChip,
+    HeavyGate,
     Icon,
     Page,
     Range,
@@ -311,6 +314,7 @@ function Figure({
     }, [to, r, placeholder]);
     return <div class="kv">{to === null ? placeholder : value}</div>;
 }
+const FRESH_MS = 60_000;
 export function Overview() {
     const u = usage.value,
         all = instances.value,
@@ -322,9 +326,13 @@ export function Overview() {
                 ? st.environments.filter((e) => e.name === ctx.name)
                 : st.environments
             : null;
+    const allowed = heavyAllowed("overview", r),
+        home = currentPage.value === "home";
+    // Every page is mounted: the Overview reads Graylog only while it is shown, and again on return after a minute
     useEffect(() => {
-        if (state.value) void loadDashboard();
-    }, [r, all.map((e) => e.name).join("|")]);
+        if (state.value && home)
+            void loadDashboard(Date.now() - statsAt.value > FRESH_MS);
+    }, [r, all.map((e) => e.name).join("|"), allowed, home]);
     const vol = overall(envs || [], "buckets"),
         errs = overall(envs || [], "error_buckets"),
         hot = spikeIndex(errs.values),
@@ -810,7 +818,15 @@ export function Overview() {
                     })}
                 </div>
             </div>
-            <div class="dgrid">
+            {!allowed && !noEnv && (
+                <HeavyGate
+                    what="overview"
+                    range={r}
+                    period={r === "7d" ? "last 7 days" : r}
+                    where="The log volume, errors and services of every environment"
+                />
+            )}
+            <div class="dgrid" hidden={!allowed && !noEnv}>
                 <div class="card">
                     <div class="card-head">
                         <h2>Log volume</h2>

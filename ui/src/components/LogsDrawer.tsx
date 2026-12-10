@@ -15,14 +15,33 @@ import { windowName } from "../operations";
 import { messageMarkdown } from "../markdown";
 import type { Fields, LogLine } from "../scripts/types";
 import { revealRows } from "../scripts/motion";
-import { AsyncButton, Close, Dialog, Icon, Segment, num } from "./UI";
+import {
+    AsyncButton,
+    Close,
+    Dialog,
+    Icon,
+    Segment,
+    num,
+    useAutoLoad,
+} from "./UI";
 interface SearchResult {
     messages?: LogLine[];
     next_offset?: number | null;
     total?: number;
+    returned?: number;
+    truncated?: boolean;
     hint?: string;
     suggestions?: { query: string; count?: number }[];
     rewritten?: { why?: string[]; ran: string };
+}
+// Pages hold 50 lines at most, and fewer when the lines are long: the result is cut to a size budget, and the next
+// page starts after the last line shown. Pages load as the list is scrolled down to AUTO_LINES lines: paging deeper
+// costs Graylog more each time, so past that, and after a page failed, the next one waits for a click.
+const PAGE = 50,
+    AUTO_LINES = 500;
+function leftText(shown: number, r: SearchResult) {
+    const left = r.total != null ? r.total - shown : null;
+    return left != null && left > 0 ? `${num(left)} left` : "";
 }
 function searchArgs(v: LogsView, narrow: string, offset = 0) {
     const parts = [
@@ -43,7 +62,7 @@ function searchArgs(v: LogsView, narrow: string, offset = 0) {
         ...(v.from
             ? { from_time: v.from, to_time: v.to }
             : { range: v.range || "24h" }),
-        limit: 50,
+        limit: PAGE,
         offset,
         dedup_lines: false,
         streams: ["*"],
@@ -279,6 +298,8 @@ export function LogsDrawer() {
         [error, setError] = useState(""),
         [loading, setLoading] = useState(false),
         list = useRef<HTMLDivElement>(null),
+        end = useRef<HTMLDivElement>(null),
+        [moreFailed, setMoreFailed] = useState(false),
         seq = useRef(0);
     useEffect(() => {
         setQuery("");
@@ -293,6 +314,7 @@ export function LogsDrawer() {
         const id = ++seq.current;
         setLoading(true);
         setError("");
+        setMoreFailed(false);
         if (!more) {
             setLines([]);
             setResult(null);
@@ -317,12 +339,24 @@ export function LogsDrawer() {
             setResult(r);
         } catch (e) {
             if (id !== seq.current) return;
-            if (more) toast(errorText(e), "fail");
-            else setError(errorText(e));
+            if (more) {
+                setMoreFailed(true);
+                toast(errorText(e), "fail");
+            } else setError(errorText(e));
         } finally {
             if (id === seq.current) setLoading(false);
         }
     };
+    useAutoLoad(
+        end,
+        !loading &&
+            !moreFailed &&
+            result?.next_offset != null &&
+            lines.length > 0 &&
+            lines.length < AUTO_LINES,
+        () => load(true),
+        list,
+    );
     useEffect(() => {
         if (view) void load();
         else seq.current++;
@@ -481,6 +515,9 @@ export function LogsDrawer() {
                                 ? ` of ${num(result.total)}`
                                 : ""}{" "}
                             lines, newest first
+                            {result?.truncated &&
+                                result.next_offset != null &&
+                                ` · long lines, ${num(result.returned || 0)} per page`}
                             {result?.rewritten && (
                                 <>
                                     {" "}
@@ -589,15 +626,28 @@ export function LogsDrawer() {
                                 />
                             ))}
                         {result?.next_offset != null && (
-                            <div class="lmore">
-                                <AsyncButton
-                                    class="btn sm"
-                                    id="logsMore"
-                                    disabled={loading}
-                                    run={() => load(true)}
-                                >
-                                    Load 50 more
-                                </AsyncButton>
+                            <div class="lmore" ref={end}>
+                                {moreFailed || lines.length >= AUTO_LINES ? (
+                                    <AsyncButton
+                                        class="btn sm"
+                                        id="logsMore"
+                                        disabled={loading}
+                                        run={() => load(true)}
+                                    >
+                                        {moreFailed ? "Retry" : "Load more"}
+                                        {leftText(lines.length, result) &&
+                                            ` · ${leftText(lines.length, result)}`}
+                                    </AsyncButton>
+                                ) : (
+                                    <span
+                                        class="muted small"
+                                        aria-live="polite"
+                                    >
+                                        {loading
+                                            ? "Reading more lines…"
+                                            : `More as you scroll${leftText(lines.length, result) && ` · ${leftText(lines.length, result)}`}`}
+                                    </span>
+                                )}
                             </div>
                         )}
                     </>
